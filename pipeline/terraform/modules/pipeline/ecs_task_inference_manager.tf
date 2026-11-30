@@ -58,7 +58,7 @@ module "inference_manager_ecs_task" {
   manager_cpu    = local.manager_cpu
   manager_memory = local.manager_memory
 
-  manager_env_vars = {
+  manager_env_vars = merge(local.image_inference_env_vars, {
     FEATURE_INFERRER_HOST      = "localhost"
     FEATURE_INFERRER_PORT      = local.feature_inferrer_port
     PALETTE_INFERRER_HOST      = "localhost"
@@ -66,7 +66,7 @@ module "inference_manager_ecs_task" {
     ASPECT_RATIO_INFERRER_HOST = "localhost"
     ASPECT_RATIO_INFERRER_PORT = local.aspect_ratio_inferrer_port
     IMAGES_ROOT                = local.shared_storage_path
-  }
+  })
 
   manager_mount_points = [
     {

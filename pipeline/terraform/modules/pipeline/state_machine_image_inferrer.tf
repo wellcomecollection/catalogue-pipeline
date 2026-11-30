@@ -6,6 +6,14 @@
 # service. (The unified_pipeline_lambda ECR data source is declared in locals.tf.)
 
 locals {
+  # Read by the find work Lambda and the inference manager task.
+  image_inference_env_vars = {
+    IMAGE_FEATURE_SOURCE      = var.image_inference.feature_source
+    IMAGE_FEATURE_VECTOR_SIZE = tostring(var.image_inference.feature_vector_size)
+    IMAGE_MODEL_IDENTITY      = var.image_inference.model_identity
+    IMAGE_INFERENCE_USE_CACHE = tostring(var.image_inference.use_cache)
+  }
+
   # Outer bound on the whole state. Liveness is the heartbeat's job.
   inference_task_token_timeout_seconds = 3 * 60 * 60 # 3 hours
 
@@ -59,12 +67,12 @@ module "image_inferrer" {
     command      = ["inferrer.steps.find_work.lambda_handler"]
     memory_size  = 1024
     timeout      = 300 # 5 minutes
-    environment_variables = {
+    environment_variables = merge(local.image_inference_env_vars, {
       PIPELINE_DATE        = var.pipeline_date
       GRAPH_DATE           = var.graph_date
       INDEX_DATE_INITIAL   = var.index_dates.initial
       INDEX_DATE_AUGMENTED = var.index_dates.augmented
-    }
+    })
   }
 
   vpc_config = {

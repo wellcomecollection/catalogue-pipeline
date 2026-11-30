@@ -27,10 +27,6 @@ CONNECTION_RETRY_SECONDS = float(
     os.environ.get("INFERRER_CONNECTION_RETRY_SECONDS", "60")
 )
 
-# A VGG-19 feature vector has exactly 4096 dimensions; anything else is treated
-# as an absent feature vector (parity with `FeatureVectorInferrerAdapter`).
-FEATURE_VECTOR_SIZE = 4096
-
 DEFAULT_PORTS = {
     "feature": 3141,
     "palette": 3142,
@@ -55,7 +51,7 @@ def decode_base64_floats(encoded: str) -> list[float]:
 
 def parse_features(response: dict) -> dict:
     # Return whatever was decoded; the manager validates the length (a vector
-    # that isn't exactly FEATURE_VECTOR_SIZE long is treated as a poisoned doc
+    # that isn't exactly the configured size is treated as a poisoned doc
     # and fails the task rather than being silently indexed).
     return {"features": decode_base64_floats(response["features_b64"])}
 

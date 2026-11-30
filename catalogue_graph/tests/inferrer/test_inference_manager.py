@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from inferrer.adapters import FEATURE_VECTOR_SIZE, INFERRERS
+from inferrer.adapters import INFERRERS
+from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import ImageDownloadError, file_url, local_image_path
 from inferrer.models import InferenceManagerEvent
 from inferrer.steps import inference_manager
@@ -31,6 +32,7 @@ from utils.aws import pydantic_to_s3_json
 PIPELINE_DATE = "2026-06-01"
 THUMBNAIL_URL = "http://iiif.test/image/imgA/full/!400,400/0/default.jpg"
 INFO_JSON_URL = "http://iiif.test/image/imgA/info.json"
+FEATURE_VECTOR_SIZE = ImageInferenceConfig().feature_vector_size
 
 
 def _valid_inferred(**overrides: object) -> InferredData:
@@ -80,6 +82,20 @@ def test_validate_inferred_accepts_complete_data() -> None:
 def test_validate_inferred_rejects_poisoned_data(overrides: dict) -> None:
     with pytest.raises(PoisonedImageError):
         validate_inferred("img1", _valid_inferred(**overrides))
+
+
+def test_validate_inferred_uses_the_configured_vector_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        inference_manager,
+        "INFERENCE_CONFIG",
+        ImageInferenceConfig(feature_vector_size=768),
+    )
+
+    validate_inferred("img1", _valid_inferred(features=[0.1] * 768))
+    with pytest.raises(PoisonedImageError):
+        validate_inferred("img1", _valid_inferred(features=[0.1] * 4096))
 
 
 def test_generate_operations_uses_external_gte_versioning() -> None:

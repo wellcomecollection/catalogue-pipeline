@@ -8,7 +8,6 @@ from _pytest.monkeypatch import MonkeyPatch
 
 from inferrer import adapters
 from inferrer.adapters import (
-    FEATURE_VECTOR_SIZE,
     INFERRERS,
     Inferrer,
     InferrerError,
@@ -40,7 +39,7 @@ def test_decode_base64_floats_rejects_non_multiple_of_4() -> None:
 
 
 def test_parse_features_decodes_vector() -> None:
-    floats = [0.5] * FEATURE_VECTOR_SIZE
+    floats = [0.5] * 4096
     parsed = parse_features({"features_b64": encode_floats(floats)})
     assert parsed["features"] == pytest.approx(floats)
 

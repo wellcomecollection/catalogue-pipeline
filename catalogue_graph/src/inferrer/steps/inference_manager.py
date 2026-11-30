@@ -20,7 +20,8 @@ from datetime import UTC, datetime
 import structlog
 from elasticsearch import Elasticsearch
 
-from inferrer.adapters import FEATURE_VECTOR_SIZE, INFERRERS, call_inferrer
+from inferrer.adapters import INFERRERS, call_inferrer
+from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import (
     ImageDownloadError,
     _TransientImageDownloadError,
@@ -62,6 +63,7 @@ IMAGE_PARALLELISM = int(os.environ.get("IMAGE_PARALLELISM", "10"))
 # Per-request timeout (seconds) for both image download and inferrer calls.
 REQUEST_TIMEOUT = float(os.environ.get("INFERRER_REQUEST_TIMEOUT_SECONDS", "30"))
 IMAGES_ROOT = os.environ.get("IMAGES_ROOT", "/data")
+INFERENCE_CONFIG = ImageInferenceConfig.from_env()
 
 
 class PoisonedImageError(Exception):
@@ -74,10 +76,11 @@ class PoisonedImageError(Exception):
 
 def validate_inferred(image_id: str, inferred: InferredData) -> None:
     problems = []
-    if len(inferred.features) != FEATURE_VECTOR_SIZE:
+    expected_size = INFERENCE_CONFIG.feature_vector_size
+    if len(inferred.features) != expected_size:
         problems.append(
             f"feature vector has {len(inferred.features)} dimensions, "
-            f"expected {FEATURE_VECTOR_SIZE}"
+            f"expected {expected_size}"
         )
     if not inferred.palette_embedding:
         problems.append("palette embedding is empty")
