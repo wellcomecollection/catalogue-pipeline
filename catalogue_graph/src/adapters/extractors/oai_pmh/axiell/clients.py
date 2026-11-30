@@ -5,7 +5,6 @@ from __future__ import annotations
 from functools import cache
 
 import httpx
-from httpx_ntlm import HttpNtlmAuth
 from oai_pmh_client.client import OAIClient
 
 from adapters.extractors.oai_pmh.axiell import config
@@ -32,35 +31,14 @@ def _oai_endpoint(param_name: str | None = None) -> str:
     return get_ssm_parameter(param_name or config.SSM_OAI_URL)
 
 
-@cache
-def _ntlm_auth(username_param: str, password_param: str) -> HttpNtlmAuth:
-    return HttpNtlmAuth(
-        get_ssm_parameter(username_param), get_ssm_parameter(password_param)
-    )
-
-
 def build_http_client(
-    *,
-    token: str | None = None,
-    ssm_token_param: str | None = None,
-    ssm_ntlm_username_param: str | None = None,
-    ssm_ntlm_password_param: str | None = None,
+    *, token: str | None = None, ssm_token_param: str | None = None
 ) -> httpx.Client:
-    """Build an HTTP client with Axiell authentication.
-
-    The Token header is always sent. When both NTLM parameters are given, the
-    client also does a Windows (NTLM) login: the UAT endpoint sits behind IIS
-    Windows authentication and refuses a request with the token alone, while
-    the live endpoint needs only the token.
-    """
-    auth = None
-    if ssm_ntlm_username_param and ssm_ntlm_password_param:
-        auth = _ntlm_auth(ssm_ntlm_username_param, ssm_ntlm_password_param)
+    """Build an HTTP client with Axiell authentication."""
     return OAIPMHHTTPClient(
         token=token or _oai_token(ssm_token_param),
         auth_header=AXIELL_AUTH_HEADER,
         timeout=_http_timeout(),
-        auth=auth,
     )
 
 
@@ -70,15 +48,9 @@ def build_oai_client(
     max_request_retries: int | None = None,
     ssm_url_param: str | None = None,
     ssm_token_param: str | None = None,
-    ssm_ntlm_username_param: str | None = None,
-    ssm_ntlm_password_param: str | None = None,
 ) -> OAIClient:
     """Build an OAI-PMH client for Axiell."""
-    client = http_client or build_http_client(
-        ssm_token_param=ssm_token_param,
-        ssm_ntlm_username_param=ssm_ntlm_username_param,
-        ssm_ntlm_password_param=ssm_ntlm_password_param,
-    )
+    client = http_client or build_http_client(ssm_token_param=ssm_token_param)
     return OAIClient(
         _oai_endpoint(ssm_url_param),
         client=client,

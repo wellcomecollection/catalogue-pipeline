@@ -12,7 +12,6 @@ from collections.abc import Iterator
 from unittest.mock import patch
 
 import pytest
-from httpx_ntlm import HttpNtlmAuth
 
 from adapters.extractors.oai_pmh.axiell import clients
 from adapters.extractors.oai_pmh.axiell.runtime import (
@@ -27,10 +26,10 @@ from adapters.extractors.oai_pmh.registry import get_config
 def _fresh_ssm_caches() -> Iterator[None]:
     """The SSM lookups are cached per parameter name, so a value served by one
     test must not leak into the next."""
-    for cached in (clients._oai_token, clients._oai_endpoint, clients._ntlm_auth):
+    for cached in (clients._oai_token, clients._oai_endpoint):
         cached.cache_clear()
     yield
-    for cached in (clients._oai_token, clients._oai_endpoint, clients._ntlm_auth):
+    for cached in (clients._oai_token, clients._oai_endpoint):
         cached.cache_clear()
 
 
@@ -103,14 +102,6 @@ def test_uat_reads_its_own_ssm_parameters() -> None:
         AXIELL_UAT_CONFIG.ssm_oai_token
         == "/catalogue_pipeline/axiell_uat/oai_api_token"
     )
-    assert (
-        AXIELL_UAT_CONFIG.ssm_oai_ntlm_username
-        == "/catalogue_pipeline/axiell_uat/oai_username"
-    )
-    assert (
-        AXIELL_UAT_CONFIG.ssm_oai_ntlm_password
-        == "/catalogue_pipeline/axiell_uat/oai_password"
-    )
     assert AXIELL_UAT_CONFIG.ssm_oai_url != AXIELL_CONFIG.ssm_oai_url
     assert AXIELL_UAT_CONFIG.ssm_oai_token != AXIELL_CONFIG.ssm_oai_token
 
@@ -120,8 +111,6 @@ def test_the_uat_oai_client_is_built_from_the_uat_parameters() -> None:
     values = {
         "/catalogue_pipeline/axiell_uat/oai_api_url": "https://uat.test/oai",
         "/catalogue_pipeline/axiell_uat/oai_api_token": "uat-token",
-        "/catalogue_pipeline/axiell_uat/oai_username": "DOMAIN\\uat-user",
-        "/catalogue_pipeline/axiell_uat/oai_password": "uat-password",
     }
     fetched: list[str] = []
 
@@ -148,43 +137,26 @@ def test_live_and_uat_endpoints_are_cached_separately() -> None:
         assert AXIELL_UAT_CONFIG.get_oai_endpoint() == "https://uat.test/oai"
 
 
-def test_uat_logs_in_with_ntlm_as_well_as_the_token() -> None:
-    """The UAT endpoint is behind IIS Windows authentication, and refuses a
-    request that carries only the token."""
-    values = {
-        AXIELL_UAT_CONFIG.ssm_oai_token: "uat-token",
-        "/catalogue_pipeline/axiell_uat/oai_username": "DOMAIN\\uat-user",
-        "/catalogue_pipeline/axiell_uat/oai_password": "uat-password",
-    }
-
-    with patch.object(clients, "get_ssm_parameter", side_effect=values.__getitem__):
-        http = AXIELL_UAT_CONFIG.build_http_client()
-
-    assert isinstance(http.auth, HttpNtlmAuth)
-    assert http.auth.username == "DOMAIN\\uat-user"
-    assert http.auth.password == "uat-password"
-    request = http.build_request("GET", "https://uat.test/oai")
-    assert request.headers["Token"] == "uat-token"
-    http.close()
-
-
-def test_live_sends_the_token_only() -> None:
-    """No NTLM login for live, and its parameters are never fetched."""
+@pytest.mark.parametrize(
+    ("runtime", "token"),
+    [(AXIELL_CONFIG, "live-token"), (AXIELL_UAT_CONFIG, "uat-token")],
+)
+def test_live_and_uat_send_only_their_own_token(
+    runtime: AxiellRuntimeConfig, token: str
+) -> None:
+    """Both endpoints authenticate with the Token header alone, and each reads
+    only its own token parameter."""
     fetched: list[str] = []
 
     def fake_get(name: str) -> str:
         fetched.append(name)
-        return "live-token"
+        return token
 
     with patch.object(clients, "get_ssm_parameter", side_effect=fake_get):
-        http = AXIELL_CONFIG.build_http_client()
+        http = runtime.build_http_client()
 
-    assert AXIELL_CONFIG.ssm_oai_ntlm_username is None
-    assert not isinstance(http.auth, HttpNtlmAuth)
-    assert fetched == [AXIELL_CONFIG.ssm_oai_token]
+    request = http.build_request("GET", "https://example.test/oai")
+    assert request.headers["Token"] == token
+    assert http.auth is None
+    assert fetched == [runtime.ssm_oai_token]
     http.close()
-
-
-def test_an_ntlm_login_needs_both_parameters() -> None:
-    with pytest.raises(ValueError, match="both a username and a password"):
-        AxiellRuntimeConfig(ssm_oai_ntlm_username="/some/username")

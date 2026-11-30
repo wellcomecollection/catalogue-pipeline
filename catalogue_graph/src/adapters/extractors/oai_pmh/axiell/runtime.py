@@ -30,10 +30,10 @@ class AxiellRuntimeConfig(OAIPMHRuntimeConfig):
     Extends OAIPMHRuntimeConfig with Axiell-specific authentication
     and OAI client configuration.
 
-    Everything an instance connects to (the OAI-PMH endpoint and token, an
-    optional NTLM login, and the reconciler and deletion facts tables) comes
-    from its constructor, so that the live system and UAT can each have one.
-    The defaults are the live system's, which has no NTLM login.
+    Everything an instance connects to (the OAI-PMH endpoint and token, and the
+    reconciler and deletion facts tables) comes from its constructor, so that
+    the live system and UAT can each have one. The defaults are the live
+    system's.
     """
 
     def __init__(
@@ -42,8 +42,6 @@ class AxiellRuntimeConfig(OAIPMHRuntimeConfig):
         *,
         ssm_oai_url: str | None = None,
         ssm_oai_token: str | None = None,
-        ssm_oai_ntlm_username: str | None = None,
-        ssm_oai_ntlm_password: str | None = None,
         reconciler_rest_api_config: RestApiIcebergTableConfig | None = None,
         reconciler_local_config: LocalIcebergTableConfig | None = None,
         deletion_facts_rest_api_config: RestApiIcebergTableConfig | None = None,
@@ -52,10 +50,6 @@ class AxiellRuntimeConfig(OAIPMHRuntimeConfig):
         super().__init__(config or AXIELL_ADAPTER_CONFIG)
         self.ssm_oai_url = ssm_oai_url or axiell_config.SSM_OAI_URL
         self.ssm_oai_token = ssm_oai_token or axiell_config.SSM_OAI_TOKEN
-        if (ssm_oai_ntlm_username is None) != (ssm_oai_ntlm_password is None):
-            raise ValueError("An NTLM login needs both a username and a password")
-        self.ssm_oai_ntlm_username = ssm_oai_ntlm_username
-        self.ssm_oai_ntlm_password = ssm_oai_ntlm_password
         self.reconciler_rest_api_config = (
             reconciler_rest_api_config or axiell_config.RECONCILER_REST_API_CONFIG
         )
@@ -77,14 +71,9 @@ class AxiellRuntimeConfig(OAIPMHRuntimeConfig):
     def build_http_client(self) -> httpx.Client:
         """Build an authenticated HTTP client for Axiell OAI-PMH requests.
 
-        Uses the Axiell-specific Token header authentication, plus an NTLM
-        login when this instance has one.
+        Uses the Axiell-specific Token header authentication.
         """
-        return _build_axiell_http_client(
-            ssm_token_param=self.ssm_oai_token,
-            ssm_ntlm_username_param=self.ssm_oai_ntlm_username,
-            ssm_ntlm_password_param=self.ssm_oai_ntlm_password,
-        )
+        return _build_axiell_http_client(ssm_token_param=self.ssm_oai_token)
 
     def build_oai_client(
         self,
@@ -101,8 +90,6 @@ class AxiellRuntimeConfig(OAIPMHRuntimeConfig):
             max_request_retries=max_request_retries,
             ssm_url_param=self.ssm_oai_url,
             ssm_token_param=self.ssm_oai_token,
-            ssm_ntlm_username_param=self.ssm_oai_ntlm_username,
-            ssm_ntlm_password_param=self.ssm_oai_ntlm_password,
         )
 
     def build_reconciler_table(
@@ -139,8 +126,6 @@ AXIELL_UAT_CONFIG = AxiellRuntimeConfig(
     axiell_config.AXIELL_UAT_ADAPTER_CONFIG,
     ssm_oai_url=axiell_config.UAT_SSM_OAI_URL,
     ssm_oai_token=axiell_config.UAT_SSM_OAI_TOKEN,
-    ssm_oai_ntlm_username=axiell_config.UAT_SSM_OAI_NTLM_USERNAME,
-    ssm_oai_ntlm_password=axiell_config.UAT_SSM_OAI_NTLM_PASSWORD,
     reconciler_rest_api_config=axiell_config.UAT_RECONCILER_REST_API_CONFIG,
     reconciler_local_config=axiell_config.UAT_RECONCILER_LOCAL_CONFIG,
     deletion_facts_rest_api_config=axiell_config.UAT_DELETION_FACTS_REST_API_CONFIG,
