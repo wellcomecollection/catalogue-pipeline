@@ -287,14 +287,6 @@ UAT_SSM_OAI_TOKEN = os.getenv(
 UAT_SSM_OAI_URL = os.getenv(
     "AXIELL_UAT_SSM_OAI_URL", "/catalogue_pipeline/axiell_uat/oai_api_url"
 )
-# UAT sits behind IIS Windows authentication as well as the token check, so it
-# also needs an NTLM login. Live needs the token only.
-UAT_SSM_OAI_NTLM_USERNAME = os.getenv(
-    "AXIELL_UAT_SSM_OAI_NTLM_USERNAME", "/catalogue_pipeline/axiell_uat/oai_username"
-)
-UAT_SSM_OAI_NTLM_PASSWORD = os.getenv(
-    "AXIELL_UAT_SSM_OAI_NTLM_PASSWORD", "/catalogue_pipeline/axiell_uat/oai_password"
-)
 UAT_OAI_SET_SPEC = os.getenv("AXIELL_UAT_OAI_SET_SPEC", "collect")
 UAT_S3_BUCKET = os.getenv(
     "AXIELL_UAT_S3_BUCKET", "wellcomecollection-platform-axiell-uat-adapter"
