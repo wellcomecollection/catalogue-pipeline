@@ -50,10 +50,10 @@ locals {
     // batch merger, compared with the Scala merger's output above
     (local.batch_merger_index_date) = {
       works = {
-        denormalised = "works_denormalised.2025-08-14"
+        denormalised = "works_denormalised.2026-11-12"
       }
       images = {
-        initial = "images_initial.2026-06-15"
+        initial = "images_initial.2026-11-12"
       }
     }
   }
