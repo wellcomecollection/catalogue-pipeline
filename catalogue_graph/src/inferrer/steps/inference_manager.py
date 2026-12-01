@@ -20,7 +20,6 @@ from pathlib import Path
 
 import structlog
 from elasticsearch import Elasticsearch
-from PIL import UnidentifiedImageError
 
 from inferrer.adapters import FEATURE_VECTOR_SIZE, INFERRERS, call_inferrer
 from inferrer.aspect_ratio import aspect_ratio
@@ -37,6 +36,7 @@ from inferrer.models import (
     InferenceManagerResult,
     InitialImage,
 )
+from inferrer.palette import palette
 from inferrer.reporting import InferenceReport
 from ingestor.models.augmented.image import (
     AugmentedImage,
@@ -132,11 +132,21 @@ def _build_augmented(image: InitialImage, inferred: InferredData) -> AugmentedIm
     )
 
 
-def _aspect_ratio(image_id: str, path: Path) -> float:
+def _infer_in_process(image_id: str, path: Path, inferrers: frozenset[str]) -> dict:
+    """Compute the named inferrers' data from the downloaded image."""
+    if not inferrers:
+        return {}
+    image_bytes = path.read_bytes()
+    result: dict = {}
     try:
-        return aspect_ratio(path.read_bytes())
-    except UnidentifiedImageError as e:
+        if "aspect_ratio" in inferrers:
+            result["aspect_ratio"] = aspect_ratio(image_bytes)
+        if "palette" in inferrers:
+            result.update(palette(image_bytes))
+    # Pillow raises OSError for a truncated image and a subclass for an unknown format.
+    except OSError as e:
         raise PoisonedImageError(f"Image {image_id} cannot be opened") from e
+    return result
 
 
 def augment_image(image: InitialImage) -> AugmentedImage:
@@ -157,8 +167,7 @@ def augment_image(image: InitialImage) -> AugmentedImage:
                 sidecars,
             ):
                 partial.update(result)
-        if "aspect_ratio" in in_process:
-            partial["aspect_ratio"] = _aspect_ratio(image.state.id(), path)
+        partial.update(_infer_in_process(image.state.id(), path, in_process))
         inferred = InferredData(**partial)
         validate_inferred(image.state.id(), inferred)
         return _build_augmented(image, inferred)

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict
 
 ENVIRONMENT_VARIABLES = {
     "aspect_ratio_in_process": "IMAGE_ASPECT_RATIO_IN_PROCESS",
+    "palette_in_process": "IMAGE_PALETTE_IN_PROCESS",
 }
 
 
@@ -15,6 +16,7 @@ class ImageInferenceConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     aspect_ratio_in_process: bool = False
+    palette_in_process: bool = False
 
     @property
     def in_process_inferrers(self) -> frozenset[str]:
@@ -22,6 +24,8 @@ class ImageInferenceConfig(BaseModel):
         names = set()
         if self.aspect_ratio_in_process:
             names.add("aspect_ratio")
+        if self.palette_in_process:
+            names.add("palette")
         return frozenset(names)
 
     @classmethod
