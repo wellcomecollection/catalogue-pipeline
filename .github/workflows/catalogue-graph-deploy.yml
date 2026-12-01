@@ -146,7 +146,7 @@ jobs:
           - id-minter
           - id-generator
           - works-identified-pruner
-          # Experimental batch merger
+          # Batch merger
           - batch-merger-match
           - batch-merger-group
           - batch-merger-commit

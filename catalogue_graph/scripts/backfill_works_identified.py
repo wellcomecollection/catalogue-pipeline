@@ -101,13 +101,11 @@ def backfill(
         nonlocal written
         if not batch:
             return
-        result = IcebergSink(load_table(), works_identified_row).write(batch)
-        if result.failed:
-            # The sink has already logged the error; a backfill with a hole is not a backfill.
-            raise BackfillError(
-                f"Append failed after {written} rows: {result.failed[0][1]}"
-            )
-        written += len(result.accepted)
+        try:
+            IcebergSink(load_table(), works_identified_row).write(batch)
+        except Exception as e:
+            raise BackfillError(f"Append failed after {written} rows: {e}") from e
+        written += len(batch)
         logger.info("Backfill progress", rows=written, skipped=skipped)
         batch.clear()
 

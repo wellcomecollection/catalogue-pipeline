@@ -99,7 +99,7 @@ resource "aws_scheduler_schedule" "works_identified_pruner" {
     }
   }
 
-  state = var.enable_experimental_merger ? "ENABLED" : "DISABLED"
+  state = var.enable_batch_merger ? "ENABLED" : "DISABLED"
 }
 
 resource "aws_iam_role" "run_works_identified_pruner" {
@@ -142,7 +142,7 @@ resource "aws_lambda_function_event_invoke_config" "works_identified_pruner" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "works_identified_pruner_errors" {
-  count = var.enable_experimental_merger ? 1 : 0
+  count = var.enable_batch_merger ? 1 : 0
 
   alarm_name          = "works-identified-pruner-errors-${var.pipeline_date}"
   alarm_description   = "[component=catalogue-graph severity=medium] The works_identified pruner Lambda failed or timed out"
@@ -165,9 +165,11 @@ resource "aws_cloudwatch_metric_alarm" "works_identified_pruner_errors" {
 
 # A run that prunes reports no superseded rows, and one below the threshold
 # reports fewer than the threshold. Three runs at or above it mean the table is
-# growing and the pruner is not keeping up. An hour without a run counts too.
+# growing and the pruner is not keeping up. Three hours without a report move
+# the alarm to INSUFFICIENT_DATA, which notifies too. A new alarm starts in that
+# state, so it does not notify before the first run.
 resource "aws_cloudwatch_metric_alarm" "works_identified_superseded_rows" {
-  count = var.enable_experimental_merger ? 1 : 0
+  count = var.enable_batch_merger ? 1 : 0
 
   alarm_name          = "works-identified-superseded-rows-${var.pipeline_date}"
   alarm_description   = "[component=catalogue-graph severity=medium] Superseded rows in the works_identified table have stayed above the pruner's threshold for three hours, or the pruner has not reported for three hours"
@@ -178,38 +180,14 @@ resource "aws_cloudwatch_metric_alarm" "works_identified_superseded_rows" {
   period              = 3600
   statistic           = "Maximum"
   threshold           = local.works_identified_pruner_threshold
-  treat_missing_data  = "breaching"
+  treat_missing_data  = "missing"
 
   dimensions = {
     pipeline_date = var.pipeline_date
     pipeline_step = "works_identified_pruner"
   }
 
-  alarm_actions = [local.monitoring_infra["chatbot_topic_arn"]]
-  tags          = local.works_identified_pruner_alarm_tags
-}
-
-# The id minter only logs and counts an append it had to give up on, and those
-# rows are then missing from the table.
-resource "aws_cloudwatch_metric_alarm" "works_identified_append_failures" {
-  count = var.enable_experimental_merger ? 1 : 0
-
-  alarm_name          = "works-identified-append-failures-${var.pipeline_date}"
-  alarm_description   = "[component=catalogue-graph severity=medium] The id minter failed to append works to the works_identified table"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "iceberg_failure_count"
-  namespace           = "catalogue_graph_pipeline"
-  period              = 300
-  statistic           = "Sum"
-  threshold           = 0
-  treat_missing_data  = "notBreaching"
-
-  dimensions = {
-    pipeline_date = var.pipeline_date
-    pipeline_step = "id_minter"
-  }
-
-  alarm_actions = [local.monitoring_infra["chatbot_topic_arn"]]
-  tags          = local.works_identified_pruner_alarm_tags
+  alarm_actions             = [local.monitoring_infra["chatbot_topic_arn"]]
+  insufficient_data_actions = [local.monitoring_infra["chatbot_topic_arn"]]
+  tags                      = local.works_identified_pruner_alarm_tags
 }

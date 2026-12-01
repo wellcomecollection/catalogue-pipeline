@@ -3,9 +3,11 @@ module "merger" {
 
   pipeline_date = var.pipeline_date
 
-  es_works_identified_index   = local.es_works_identified_index
-  es_works_denormalised_index = local.es_works_denormalised_index
-  es_images_initial_index     = local.es_images_initial_index
+  es_works_identified_index = local.es_works_identified_index
+  # Named by the pipeline date, not index_dates, so these stay put when the
+  # rest of the pipeline moves to the batch merger's indices.
+  es_works_denormalised_index = "works-denormalised-${var.pipeline_date}"
+  es_images_initial_index     = "images-initial-${var.pipeline_date}"
 
   batch_indexing = var.merger_batch_indexing
   queue_config = {

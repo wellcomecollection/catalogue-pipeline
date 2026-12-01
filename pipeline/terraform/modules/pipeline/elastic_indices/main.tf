@@ -82,8 +82,7 @@ module "indices" {
 }
 
 locals {
-  # The batch merger writes only to its own dated indices while it is compared with the
-  # Scala merger, so it can never overwrite the indices the rest of the pipeline reads.
+  # The batch merger's key can write only to its own dated indices.
   batch_merger_permissions = {
     for date in compact([var.batch_merger_index_date]) : "batch_merger" => {
       read  = []

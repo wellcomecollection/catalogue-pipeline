@@ -1,4 +1,4 @@
-# Experimental batch merger (wellcomecollection/platform#6742). Its steps are
+# Batch merger (wellcomecollection/platform#6742). Its steps are
 # described in catalogue_graph/src/merger/README.md.
 
 locals {
@@ -384,7 +384,7 @@ module "batch_merger_trigger" {
   event_bus_name    = "default"
   state_machine_arn = module.batch_merger_state_machine.state_machine_arn
 
-  enabled = var.enable_experimental_merger
+  enabled = var.enable_batch_merger
 
   event_pattern = {
     source        = ["aws.states"]

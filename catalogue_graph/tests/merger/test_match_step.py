@@ -6,6 +6,8 @@ from pathlib import Path
 import polars as pl
 import pytest
 from pyiceberg.catalog.sql import SqlCatalog
+from pyiceberg.exceptions import NoSuchTableError
+from pyiceberg.table import Table as IcebergTable
 
 from id_minter.schemata import WORKS_IDENTIFIED_ICEBERG_SCHEMA
 from merger import components as storage
@@ -138,6 +140,38 @@ def test_an_empty_table_reports_nothing_changed(
     assert written(result.changed_components_s3_uri) == {}
     assert df_from_s3_parquet(EVENT.get_s3_uri("components")).height == 0
     assert result.group_count == 0
+
+
+def test_a_missing_table_reports_nothing_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing_table(use_rest: bool) -> IcebergTable:
+        raise NoSuchTableError("works_identified")
+
+    monkeypatch.setattr(match, "get_works_identified_table", missing_table)
+    monkeypatch.setattr(storage, "df_from_s3_parquet", read_like_s3)
+
+    result = match.handler(EVENT)
+
+    assert result.iceberg_snapshot_id is None
+    assert (result.work_count, result.changed_work_count) == (0, 0)
+    assert result.group_count == 0
+
+
+def test_a_missing_table_fails_when_a_baseline_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing_table(use_rest: bool) -> IcebergTable:
+        raise NoSuchTableError("works_identified")
+
+    MockSmartOpen.mock_s3_parquet_file(EVENT.baseline_s3_uri, components({"A": "A"}))
+    monkeypatch.setattr(match, "get_works_identified_table", missing_table)
+    monkeypatch.setattr(storage, "df_from_s3_parquet", read_like_s3)
+
+    with pytest.raises(NoSuchTableError):
+        match.handler(EVENT)
+
+    assert EVENT.get_s3_uri("components") not in MockSmartOpen.file_lookup
 
 
 def test_the_baseline_is_shared_by_jobs_and_the_changed_file_is_not() -> None:

@@ -113,10 +113,10 @@ variable "enable_id_minter_schedule" {
   description = "Whether the id-minter sweep schedule and its id-generator id-pool top-up schedule are enabled."
 }
 
-variable "enable_experimental_merger" {
+variable "enable_batch_merger" {
   type        = bool
   default     = false
-  description = "Whether the id-minter also appends each work it mints to the experimental works_identified Iceberg table, and the batch merger matches and merges from that table after each id-minter execution."
+  description = "Whether the id-minter appends each work it mints to the works_identified Iceberg table, and the batch merger matches and merges from that table after each id-minter execution."
 }
 
 variable "batch_merger_index_date" {
