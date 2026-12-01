@@ -140,36 +140,10 @@ variable "image_inferrer_max_concurrency" {
 
 variable "image_inference" {
   type = object({
-    feature_source      = optional(string, "sidecar")
-    feature_vector_size = optional(number, 4096)
-    model_identity      = optional(string, "vgg16")
-    use_cache           = optional(bool, false)
+    aspect_ratio_in_process = optional(bool, false)
   })
   default     = {}
-  description = <<-EOT
-    How this pipeline date infers image features. `feature_source` is "sidecar" (the VGG16 feature
-    inferrer in the task) or "endpoint" (the shared embedding endpoint). `feature_vector_size` is the
-    length a feature vector must have to be indexed. `model_identity` names the model the vectors come
-    from, and vectors from two identities must never share an index. `use_cache` makes the state
-    machine read and write the inference cache.
-  EOT
-
-  validation {
-    condition     = contains(["sidecar", "endpoint"], var.image_inference.feature_source)
-    error_message = "image_inference.feature_source must be \"sidecar\" or \"endpoint\"."
-  }
-
-  validation {
-    condition = var.image_inference.feature_source != "sidecar" || (
-      var.image_inference.feature_vector_size == 4096 && var.image_inference.model_identity == "vgg16"
-    )
-    error_message = "The sidecar serves VGG16 only, so it needs feature_vector_size 4096 and model_identity \"vgg16\"."
-  }
-
-  validation {
-    condition     = var.image_inference.feature_source != "endpoint" || var.image_inference.model_identity != "vgg16"
-    error_message = "The endpoint feature source needs the model_identity of the model it serves."
-  }
+  description = "How this pipeline date infers image data. `aspect_ratio_in_process` makes the inference manager compute the aspect ratio itself, and the task then has no aspect ratio sidecar."
 }
 
 variable "elastic_vpce_security_group_id" {

@@ -46,8 +46,14 @@ locals {
 
   log_router_memory = 50
 
-  inferrer_cpu            = floor(0.5 * (local.total_cpu - local.manager_cpu - local.aspect_ratio_cpu))
-  feature_inferrer_memory = local.total_memory - local.manager_memory - local.aspect_ratio_memory - local.palette_inferrer_memory - local.log_router_memory
+  # The task has no sidecar for an inferrer the manager runs itself. Its CPU
+  # and memory go to the remaining sidecars.
+  in_process_sidecars          = var.image_inference.aspect_ratio_in_process ? ["aspect_ratio_inferrer"] : []
+  reserved_aspect_ratio_cpu    = var.image_inference.aspect_ratio_in_process ? 0 : local.aspect_ratio_cpu
+  reserved_aspect_ratio_memory = var.image_inference.aspect_ratio_in_process ? 0 : local.aspect_ratio_memory
+
+  inferrer_cpu            = floor(0.5 * (local.total_cpu - local.manager_cpu - local.reserved_aspect_ratio_cpu))
+  feature_inferrer_memory = local.total_memory - local.manager_memory - local.reserved_aspect_ratio_memory - local.palette_inferrer_memory - local.log_router_memory
 }
 
 module "inference_manager_ecs_task" {
@@ -58,7 +64,7 @@ module "inference_manager_ecs_task" {
   manager_cpu    = local.manager_cpu
   manager_memory = local.manager_memory
 
-  manager_env_vars = merge(local.image_inference_env_vars, {
+  manager_env_vars = {
     FEATURE_INFERRER_HOST      = "localhost"
     FEATURE_INFERRER_PORT      = local.feature_inferrer_port
     PALETTE_INFERRER_HOST      = "localhost"
@@ -66,7 +72,9 @@ module "inference_manager_ecs_task" {
     ASPECT_RATIO_INFERRER_HOST = "localhost"
     ASPECT_RATIO_INFERRER_PORT = local.aspect_ratio_inferrer_port
     IMAGES_ROOT                = local.shared_storage_path
-  })
+
+    IMAGE_ASPECT_RATIO_IN_PROCESS = tostring(var.image_inference.aspect_ratio_in_process)
+  }
 
   manager_mount_points = [
     {
@@ -82,7 +90,7 @@ module "inference_manager_ecs_task" {
     }
   ]
 
-  apps = {
+  apps = { for name, app in {
     feature_inferrer = {
       image           = local.feature_inferrer_image
       cpu             = local.inferrer_cpu
@@ -134,7 +142,7 @@ module "inference_manager_ecs_task" {
         timeout     = 5
       }
     }
-  }
+  } : name => app if !contains(local.in_process_sidecars, name) }
 }
 
 # Allow the task to report success/failure back to the state machine.

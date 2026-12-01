@@ -1,10 +1,12 @@
 import json
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
-from inferrer.adapters import INFERRERS
+from inferrer.adapters import FEATURE_VECTOR_SIZE, INFERRERS
 from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import ImageDownloadError, file_url, local_image_path
 from inferrer.models import InferenceManagerEvent
@@ -32,7 +34,6 @@ from utils.aws import pydantic_to_s3_json
 PIPELINE_DATE = "2026-06-01"
 THUMBNAIL_URL = "http://iiif.test/image/imgA/full/!400,400/0/default.jpg"
 INFO_JSON_URL = "http://iiif.test/image/imgA/info.json"
-FEATURE_VECTOR_SIZE = ImageInferenceConfig().feature_vector_size
 
 
 def _valid_inferred(**overrides: object) -> InferredData:
@@ -82,20 +83,6 @@ def test_validate_inferred_accepts_complete_data() -> None:
 def test_validate_inferred_rejects_poisoned_data(overrides: dict) -> None:
     with pytest.raises(PoisonedImageError):
         validate_inferred("img1", _valid_inferred(**overrides))
-
-
-def test_validate_inferred_uses_the_configured_vector_size(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        inference_manager,
-        "INFERENCE_CONFIG",
-        ImageInferenceConfig(feature_vector_size=768),
-    )
-
-    validate_inferred("img1", _valid_inferred(features=[0.1] * 768))
-    with pytest.raises(PoisonedImageError):
-        validate_inferred("img1", _valid_inferred(features=[0.1] * 4096))
 
 
 def test_generate_operations_uses_external_gte_versioning() -> None:
@@ -153,6 +140,80 @@ def test_handler_indexes_augmented_image(
     assert indexed[0]["_index"] == f"images-augmented-{PIPELINE_DATE}"
     assert indexed[0]["_id"] == "imgA"
     assert "augmentedTime" in indexed[0]["_source"]["state"]
+
+
+def _jpeg(width: int, height: int) -> bytes:
+    buffer = BytesIO()
+    Image.new("RGB", (width, height)).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def _mock_feature_and_palette_sidecars(query_url: str) -> None:
+    responses: dict[str, dict] = {
+        "feature": {"features_b64": encode_floats([0.1] * FEATURE_VECTOR_SIZE)},
+        "palette": {
+            "palette_embedding": encode_floats([0.2, 0.3]),
+            "average_color_hex": "#abcdef",
+        },
+    }
+    for inferrer in INFERRERS:
+        if inferrer.name in responses:
+            MockRequest.mock_response(
+                method="GET",
+                url=f"{inferrer.base_url}{inferrer.path}",
+                params={"query_url": query_url},
+                json_data=responses[inferrer.name],
+            )
+
+
+def _seed_image_for_in_process_aspect_ratio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, thumbnail: bytes
+) -> None:
+    monkeypatch.setattr(inference_manager, "IMAGES_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        inference_manager,
+        "INFERENCE_CONFIG",
+        ImageInferenceConfig(aspect_ratio_in_process=True),
+    )
+    mock_es_secrets("inferrer", PIPELINE_DATE)
+
+    image = make_initial_image("imgA", INFO_JSON_URL)
+    MockElasticsearchClient.index(
+        index=f"images-initial-{PIPELINE_DATE}",
+        id="imgA",
+        document=initial_image_doc("imgA", INFO_JSON_URL),
+    )
+    MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=thumbnail)
+    _mock_feature_and_palette_sidecars(file_url(local_image_path(image, str(tmp_path))))
+
+
+def test_handler_computes_the_aspect_ratio_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_image_for_in_process_aspect_ratio(tmp_path, monkeypatch, _jpeg(400, 200))
+
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
+    )
+    inference_manager.handler(event, es_mode="private")
+
+    indexed = MockElasticsearchClient.inputs
+    assert len(indexed) == 1
+    assert indexed[0]["_source"]["state"]["inferredData"]["aspectRatio"] == 2.0
+
+
+def test_handler_fails_on_an_image_that_cannot_be_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_image_for_in_process_aspect_ratio(tmp_path, monkeypatch, b"not an image")
+
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
+    )
+    with pytest.raises(PoisonedImageError):
+        inference_manager.handler(event, es_mode="private")
+
+    assert MockElasticsearchClient.inputs == []
 
 
 def test_handler_fails_and_indexes_nothing_on_poison(

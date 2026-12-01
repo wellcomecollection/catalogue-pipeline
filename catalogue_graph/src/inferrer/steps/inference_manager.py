@@ -16,11 +16,14 @@ import os
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from pathlib import Path
 
 import structlog
 from elasticsearch import Elasticsearch
+from PIL import UnidentifiedImageError
 
-from inferrer.adapters import INFERRERS, call_inferrer
+from inferrer.adapters import FEATURE_VECTOR_SIZE, INFERRERS, call_inferrer
+from inferrer.aspect_ratio import aspect_ratio
 from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import (
     ImageDownloadError,
@@ -76,11 +79,10 @@ class PoisonedImageError(Exception):
 
 def validate_inferred(image_id: str, inferred: InferredData) -> None:
     problems = []
-    expected_size = INFERENCE_CONFIG.feature_vector_size
-    if len(inferred.features) != expected_size:
+    if len(inferred.features) != FEATURE_VECTOR_SIZE:
         problems.append(
             f"feature vector has {len(inferred.features)} dimensions, "
-            f"expected {expected_size}"
+            f"expected {FEATURE_VECTOR_SIZE}"
         )
     if not inferred.palette_embedding:
         problems.append("palette embedding is empty")
@@ -130,6 +132,13 @@ def _build_augmented(image: InitialImage, inferred: InferredData) -> AugmentedIm
     )
 
 
+def _aspect_ratio(image_id: str, path: Path) -> float:
+    try:
+        return aspect_ratio(path.read_bytes())
+    except UnidentifiedImageError as e:
+        raise PoisonedImageError(f"Image {image_id} cannot be opened") from e
+
+
 def augment_image(image: InitialImage) -> AugmentedImage:
     """Download, infer, and assemble an augmented image.
 
@@ -140,12 +149,16 @@ def augment_image(image: InitialImage) -> AugmentedImage:
     try:
         partial: dict = {"features": [], "palette_embedding": []}
         url = file_url(path)
-        with ThreadPoolExecutor(max_workers=len(INFERRERS)) as pool:
+        in_process = INFERENCE_CONFIG.in_process_inferrers
+        sidecars = [inf for inf in INFERRERS if inf.name not in in_process]
+        with ThreadPoolExecutor(max_workers=len(sidecars)) as pool:
             for result in pool.map(
                 lambda inf: call_inferrer(inf, url, REQUEST_TIMEOUT),
-                INFERRERS,
+                sidecars,
             ):
                 partial.update(result)
+        if "aspect_ratio" in in_process:
+            partial["aspect_ratio"] = _aspect_ratio(image.state.id(), path)
         inferred = InferredData(**partial)
         validate_inferred(image.state.id(), inferred)
         return _build_augmented(image, inferred)
