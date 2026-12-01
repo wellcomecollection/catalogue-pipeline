@@ -5,7 +5,11 @@ from unittest.mock import MagicMock
 
 import pytest
 from freezegun import freeze_time
-from pyiceberg.exceptions import CommitFailedException
+from pyiceberg.exceptions import (
+    CommitFailedException,
+    CommitStateUnknownException,
+    ServiceUnavailableError,
+)
 
 from core.document import Document
 from core.sinks import COMMIT_BACKOFF_MAX_TIME, IcebergSink
@@ -79,8 +83,16 @@ class TestWorksIdentifiedSink:
         assert json.loads(rows.column("content")[0].as_py()) == documents[0].body
         assert len(set(rows.column("last_modified").to_pylist())) == 1
 
-    def test_retries_after_losing_the_commit(self) -> None:
-        table = _table(CommitFailedException("snapshot moved"), None)
+    @pytest.mark.parametrize(
+        "error",
+        [
+            CommitFailedException("snapshot moved"),
+            CommitStateUnknownException("internal error"),
+            ServiceUnavailableError("slow down"),
+        ],
+    )
+    def test_retries_a_failed_commit(self, error: Exception) -> None:
+        table = _table(error, None)
         documents = [_document("aaaa0001")]
 
         result = IcebergSink(table, works_identified_row).write(documents)
@@ -88,6 +100,14 @@ class TestWorksIdentifiedSink:
         assert result.accepted == documents
         assert table.append.call_count == 2
         assert table.refresh.call_count == 2
+
+    def test_other_errors_are_not_retried(self) -> None:
+        table = _table(ValueError("bad rows"), None)
+
+        with pytest.raises(ValueError):
+            IcebergSink(table, works_identified_row).write([_document("aaaa0001")])
+
+        assert table.append.call_count == 1
 
     def test_raises_when_the_time_budget_runs_out(
         self, monkeypatch: pytest.MonkeyPatch

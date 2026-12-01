@@ -9,7 +9,11 @@ import backoff
 import pyarrow as pa
 import structlog
 from elasticsearch import Elasticsearch
-from pyiceberg.exceptions import CommitFailedException
+from pyiceberg.exceptions import (
+    CommitFailedException,
+    CommitStateUnknownException,
+    ServiceUnavailableError,
+)
 from pyiceberg.io.pyarrow import schema_to_pyarrow
 from pyiceberg.table import Table as IcebergTable
 
@@ -22,6 +26,12 @@ logger = structlog.get_logger(__name__)
 # snapshot. The budget covers queuing behind the other writers, well inside a Lambda timeout.
 COMMIT_BACKOFF_MAX_TIME = 120
 COMMIT_BACKOFF_MAX_INTERVAL = 10
+# A retry after a catalog error can append the same rows twice. Readers ignore duplicates.
+RETRIED_COMMIT_ERRORS = (
+    CommitFailedException,
+    CommitStateUnknownException,
+    ServiceUnavailableError,
+)
 
 
 @dataclass
@@ -99,7 +109,8 @@ class IcebergSink(Sink):
 
 def _on_commit_backoff(backoff_details: Any) -> None:
     logger.warning(
-        "Iceberg commit lost to another writer, retrying",
+        "Iceberg commit failed, retrying",
+        error=repr(backoff_details["exception"]),
         elapsed_seconds=round(backoff_details["elapsed"]),
         tries=backoff_details["tries"],
     )
@@ -107,13 +118,13 @@ def _on_commit_backoff(backoff_details: Any) -> None:
 
 @backoff.on_exception(
     backoff.expo,
-    CommitFailedException,
+    RETRIED_COMMIT_ERRORS,
     factor=0.5,
     max_time=COMMIT_BACKOFF_MAX_TIME,
     max_value=COMMIT_BACKOFF_MAX_INTERVAL,
     on_backoff=_on_commit_backoff,
 )
 def _commit(table: IcebergTable, rows: pa.Table) -> None:
-    """Commit against the table's current snapshot; a lost race is retried after a refresh."""
+    """Commit against the table's current snapshot, retrying after a refresh."""
     table.refresh()
     table.append(rows)
