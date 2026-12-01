@@ -18,8 +18,8 @@ locals {
     S3_BUCKET                   = "wellcomecollection-platform-id-minter"
     S3_PREFIX                   = "prod"
 
-    # Experimental parallel copy of works-identified
-    ENABLE_ICEBERG_WRITES       = tostring(var.enable_experimental_merger)
+    # The works_identified Iceberg table the batch merger reads
+    ENABLE_ICEBERG_WRITES       = tostring(var.enable_batch_merger)
     WORKS_IDENTIFIED_TABLE_NAME = "works_identified_${replace(var.pipeline_date, "-", "_")}"
     S3_TABLES_BUCKET            = local.infra_critical.catalogue_pipeline_table_bucket_name
   }

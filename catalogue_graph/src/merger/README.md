@@ -1,14 +1,12 @@
 # Merger
 
-An experiment in matching and merging works as a scheduled batch step. It runs alongside
-the Scala matcher and merger, which continue to be authoritative in production. Every run
+Matches and merges works as a batch step, replacing the Scala matcher and merger. Every run
 reads the graph columns of every row in the `works_identified` Iceberg table (the
 table the id minter appends to, defined in `id_minter/schemata.py`), computes
 connected components over merge-candidate links, and compares them with the components
 the previous run stored in S3. Every component that changed is merged again, and the
 merged works and initial images are written to dated `works-denormalised` and
-`images-initial` indices of their own, so they can be compared with what the Scala merger
-wrote over the same period. The pipeline passes their date in `index_dates`, and the
+`images-initial` indices of their own. The pipeline passes their date in `index_dates`, and the
 batch merger's API key can write to those two indices only.
 
 * `matcher.py` loads the graph columns, keeps the current row of every work (highest

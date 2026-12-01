@@ -99,7 +99,7 @@ resource "aws_scheduler_schedule" "works_identified_pruner" {
     }
   }
 
-  state = var.enable_experimental_merger ? "ENABLED" : "DISABLED"
+  state = var.enable_batch_merger ? "ENABLED" : "DISABLED"
 }
 
 resource "aws_iam_role" "run_works_identified_pruner" {
@@ -142,7 +142,7 @@ resource "aws_lambda_function_event_invoke_config" "works_identified_pruner" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "works_identified_pruner_errors" {
-  count = var.enable_experimental_merger ? 1 : 0
+  count = var.enable_batch_merger ? 1 : 0
 
   alarm_name          = "works-identified-pruner-errors-${var.pipeline_date}"
   alarm_description   = "[component=catalogue-graph severity=medium] The works_identified pruner Lambda failed or timed out"
@@ -169,7 +169,7 @@ resource "aws_cloudwatch_metric_alarm" "works_identified_pruner_errors" {
 # the alarm to INSUFFICIENT_DATA, which notifies too. A new alarm starts in that
 # state, so it does not notify before the first run.
 resource "aws_cloudwatch_metric_alarm" "works_identified_superseded_rows" {
-  count = var.enable_experimental_merger ? 1 : 0
+  count = var.enable_batch_merger ? 1 : 0
 
   alarm_name          = "works-identified-superseded-rows-${var.pipeline_date}"
   alarm_description   = "[component=catalogue-graph severity=medium] Superseded rows in the works_identified table have stayed above the pruner's threshold for three hours, or the pruner has not reported for three hours"

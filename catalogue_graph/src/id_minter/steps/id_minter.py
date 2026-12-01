@@ -126,7 +126,7 @@ def execute(
     )
     transformer = IdMintingTransformer(elastic_source, resolver=runtime.resolver)
 
-    # A failed Iceberg append raises, and the partition is replayed into both sinks.
+    # A failed Iceberg append raises and fails the partition.
     sinks: list[Sink] = [ElasticsearchSink(target_client, target_index)]
     if runtime.iceberg_table is not None:
         sinks.append(IcebergSink(runtime.iceberg_table, works_identified_row))

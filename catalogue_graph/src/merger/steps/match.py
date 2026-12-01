@@ -4,6 +4,7 @@ import typing
 
 import polars as pl
 import structlog
+from pyiceberg.exceptions import NoSuchTableError
 
 from id_minter.iceberg import get_works_identified_table
 from merger.components import (
@@ -28,14 +29,23 @@ def handler(
 ) -> MatchResult:
     setup_logging(execution_context)
 
-    table = get_works_identified_table(use_rest_api_table)
-    snapshot = table.current_snapshot()
+    previous = read_previous_components(event.baseline_s3_uri)
+
+    # A new pipeline has no table, then a table with no snapshot, until the id
+    # minter first writes.
+    try:
+        table = get_works_identified_table(use_rest_api_table)
+    except NoSuchTableError:
+        # Matching nothing here would empty the baseline of a pipeline that has one.
+        if not previous.is_empty():
+            raise
+        table = None
+    snapshot = table.current_snapshot() if table else None
     snapshot_id = event.iceberg_snapshot_id or (
         snapshot.snapshot_id if snapshot else None
     )
 
-    if snapshot_id is None:
-        # A new pipeline's table has no snapshot until the id minter first writes.
+    if table is None or snapshot_id is None:
         logger.info("The works identified table is empty")
         work_count = 0
         current = pl.DataFrame(schema=COMPONENTS_SCHEMA)
@@ -43,7 +53,6 @@ def handler(
         works = load_works(table, snapshot_id)
         work_count = works.height
         current = match_works(works)
-    previous = read_previous_components(event.baseline_s3_uri)
     changed = assign_groups(find_changed_components(current, previous))
 
     changed_components_s3_uri = event.get_s3_uri("changed_components")
