@@ -66,15 +66,15 @@ def build_runtime(
     source_es_mode: ElasticsearchMode = "private",
     target_es_mode: ElasticsearchMode = "private",
     iceberg_table_mode: Literal["rest", "local"] = "rest",
-    create_iceberg_table: bool = True,
+    load_iceberg_table: bool = True,
 ) -> IdMinterRuntime:
     cfg = config_obj or ID_MINTER_CONFIG
     res = resolver or MintingResolver(cfg)
     iceberg_table = None
-    if cfg.enable_iceberg_writes:
+    if cfg.enable_iceberg_writes and load_iceberg_table:
         iceberg_table = get_works_identified_table(
             use_rest_api_table=iceberg_table_mode == "rest",
-            create_if_not_exists=create_iceberg_table,
+            create_if_not_exists=True,
         )
 
     return IdMinterRuntime(
@@ -390,7 +390,7 @@ def local_handler(parser: argparse.ArgumentParser) -> None:
         source_es_mode=args.source_es_mode,
         target_es_mode=args.target_es_mode,
         iceberg_table_mode=args.iceberg_table_mode,
-        create_iceberg_table=not args.dry_run,
+        load_iceberg_table=not args.dry_run,
     )
 
     if args.dry_run:

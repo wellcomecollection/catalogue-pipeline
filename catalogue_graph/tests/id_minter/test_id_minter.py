@@ -928,7 +928,7 @@ class TestBuildRuntime:
         ):
             build_runtime(config, resolver=MagicMock(spec=IdResolver))
 
-    def test_dry_run_does_not_create_iceberg_table(
+    def test_dry_run_does_not_load_the_iceberg_table(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
@@ -948,13 +948,8 @@ class TestBuildRuntime:
                 return_value=MagicMock(spec=IdResolver),
             ),
             patch("id_minter.steps.id_minter.log_runtime_config"),
-            patch(
-                "id_minter.steps.id_minter.get_works_identified_table",
-                return_value=MagicMock(spec=IcebergTable),
-            ) as get_table,
+            patch("id_minter.steps.id_minter.get_works_identified_table") as get_table,
         ):
             local_handler(argparse.ArgumentParser())
 
-        get_table.assert_called_once_with(
-            use_rest_api_table=True, create_if_not_exists=False
-        )
+        get_table.assert_not_called()
