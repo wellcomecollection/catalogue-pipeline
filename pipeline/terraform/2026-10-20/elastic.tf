@@ -43,6 +43,15 @@ locals {
         indexed = "concepts_indexed.2025-06-17"
       }
     }
+    // batch merger
+    (local.batch_merger_index_date) = {
+      works = {
+        denormalised = "works_denormalised.2026-11-12"
+      }
+      images = {
+        initial = "images_initial.2026-11-12"
+      }
+    }
   }
 }
 
@@ -54,6 +63,8 @@ module "elastic" {
   allow_delete_indices       = false
   index_config               = local.index_config
   catalogue_account_services = ["catalogue_api", "snapshot_generator", "concepts_api"]
+
+  batch_merger_index_date = local.batch_merger_index_date
 
   providers = {
     aws           = aws

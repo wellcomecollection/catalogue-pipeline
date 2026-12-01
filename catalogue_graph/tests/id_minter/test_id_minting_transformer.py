@@ -1004,7 +1004,7 @@ class TestIcebergWrites:
         ]
         assert iceberg_result.failed_ids == []
 
-    def test_iceberg_failure_does_not_fail_the_run(
+    def test_iceberg_failure_fails_the_run(
         self, works_identified_table: IcebergTable, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def broken_append(rows: Any) -> None:
@@ -1019,13 +1019,7 @@ class TestIcebergWrites:
             resolver=_resolver_for({"b1000001": "aaaa0001"}),
         )
 
-        result, iceberg_result = _stream_with_iceberg(
-            transformer, es_client, works_identified_table
-        )
+        with pytest.raises(RuntimeError, match="catalog unreachable"):
+            _stream_with_iceberg(transformer, es_client, works_identified_table)
 
-        assert result.accepted_ids == ["aaaa0001"]
-        assert result.errors == []
-        # The dropped row is visible on the Iceberg result, so the gap can be backfilled.
-        assert iceberg_result.accepted_ids == []
-        assert iceberg_result.failed_ids == ["aaaa0001"]
         assert works_identified_table.scan().to_arrow().num_rows == 0

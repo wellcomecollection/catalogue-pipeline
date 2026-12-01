@@ -486,16 +486,16 @@ class TestMetricsPublishing:
         assert metrics["success_count"]["value"] == 0
         assert metrics["failure_count"]["value"] == 1
 
-    def test_publishes_iceberg_failure_count_when_the_append_fails(
+    def test_a_failed_iceberg_append_fails_the_run(
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
     ) -> None:
-        """A dropped Iceberg row is a metric; the run and its report are unaffected."""
         seed_free_ids(ids_db, ["iceb0001"])
 
         si = make_source_identifier("Work", "sierra-system-number", "b6004")
         doc = make_work_doc(si)
+        doc["type"] = "Visible"
 
         broken_table = MagicMock(spec=IcebergTable)
         broken_table.schema.return_value = WORKS_IDENTIFIED_ICEBERG_SCHEMA
@@ -519,69 +519,13 @@ class TestMetricsPublishing:
             job_id="metrics-test-iceberg",
         )
 
-        with stub_transformer_source([doc]):
-            response = handler(request, runtime=runtime)
-
-        assert response.success_count == 1
-        assert response.failure_count == 0
-
-        metrics = {m["metric_name"]: m for m in MockCloudwatchClient.metrics_reported}
-        assert metrics["failure_count"]["value"] == 0
-        assert metrics["iceberg_failure_count"]["value"] == 1
-        assert metrics["iceberg_failure_count"]["dimensions"] == {
-            "pipeline_date": "2024-01-01",
-            "pipeline_step": "id_minter",
-        }
-
-        with open(
-            MockSmartOpen.file_lookup[response.report_s3_uri], encoding="utf-8"
-        ) as f:
-            report = json.loads(f.read())
-        assert report["successful_ids"] == ["iceb0001"]
-        assert not any("iceberg" in key for key in report)
-
-    def test_a_metric_publishing_failure_does_not_fail_the_run(
-        self,
-        mock_es: None,
-        ids_db: pymysql.connections.Connection,
-    ) -> None:
-        seed_free_ids(ids_db, ["iceb0002"])
-
-        si = make_source_identifier("Work", "sierra-system-number", "b6005")
-        doc = make_work_doc(si)
-
-        table = MagicMock(spec=IcebergTable)
-        table.schema.return_value = WORKS_IDENTIFIED_ICEBERG_SCHEMA
-
-        config = IdMinterConfig(
-            rds_client=RDSClientConfig(password="id_minter"),
-            apply_migrations=False,
-            pipeline_date="2024-01-01",
-            enable_iceberg_writes=True,
-        )
-        runtime = IdMinterRuntime(
-            config=config,
-            resolver=MintingResolver.from_connection(ids_db),
-            source_es_mode="local",
-            target_es_mode="local",
-            iceberg_table=table,
-        )
-        request = StepFunctionMintingRequest(
-            window=IncrementalWindow.model_validate({"end_time": END_TIME}),
-            job_id="metrics-test-iceberg-publish",
-        )
-
         with (
             stub_transformer_source([doc]),
-            patch(
-                "id_minter.steps.id_minter.MetricReporter",
-                side_effect=RuntimeError("cloudwatch unavailable"),
-            ),
+            pytest.raises(RuntimeError, match="catalog unreachable"),
         ):
-            response = handler(request, runtime=runtime)
+            handler(request, runtime=runtime)
 
-        assert response.success_count == 1
-        assert response.failure_count == 0
+        assert MockCloudwatchClient.metrics_reported == []
 
 
 # ---------------------------------------------------------------------------
@@ -969,19 +913,20 @@ class TestLambdaHandlerInputDispatch:
 
 
 class TestBuildRuntime:
-    def test_iceberg_setup_failure_disables_iceberg_writes(self) -> None:
+    def test_iceberg_setup_failure_raises(self) -> None:
         config = IdMinterConfig(
             rds_client=RDSClientConfig(password="id_minter"),
             enable_iceberg_writes=True,
         )
 
-        with patch(
-            "id_minter.steps.id_minter.get_works_identified_table",
-            side_effect=RuntimeError("no route to S3 Tables"),
+        with (
+            patch(
+                "id_minter.steps.id_minter.get_works_identified_table",
+                side_effect=RuntimeError("no route to S3 Tables"),
+            ),
+            pytest.raises(RuntimeError, match="no route to S3 Tables"),
         ):
-            runtime = build_runtime(config, resolver=MagicMock(spec=IdResolver))
-
-        assert runtime.iceberg_table is None
+            build_runtime(config, resolver=MagicMock(spec=IdResolver))
 
     def test_dry_run_does_not_create_iceberg_table(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1005,7 +950,7 @@ class TestBuildRuntime:
             patch("id_minter.steps.id_minter.log_runtime_config"),
             patch(
                 "id_minter.steps.id_minter.get_works_identified_table",
-                side_effect=RuntimeError("table does not exist"),
+                return_value=MagicMock(spec=IcebergTable),
             ) as get_table,
         ):
             local_handler(argparse.ArgumentParser())

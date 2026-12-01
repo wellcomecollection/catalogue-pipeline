@@ -73,9 +73,7 @@ class ElasticsearchSink(Sink):
 
 
 class IcebergSink(Sink):
-    """Appends one row per document, built by `to_row`; the table is never updated in place.
-
-    A failed append is logged and returned as failed documents rather than raised."""
+    """Appends one row per document, built by `to_row`. A failed append raises."""
 
     def __init__(
         self, table: IcebergTable, to_row: Callable[[Document, datetime], dict]
@@ -86,11 +84,7 @@ class IcebergSink(Sink):
     def write(self, documents: list[Document]) -> WriteResult:
         if not documents:
             return WriteResult()
-        try:
-            self._append(documents)
-        except Exception as e:
-            logger.exception("Iceberg append failed", documents=len(documents))
-            return WriteResult(failed=[(document, e) for document in documents])
+        self._append(documents)
         return WriteResult(accepted=list(documents))
 
     def _append(self, documents: list[Document]) -> None:

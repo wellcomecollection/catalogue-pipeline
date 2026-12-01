@@ -7,14 +7,12 @@ Follows the runtime / handler pattern used by the EBSCO adapter loader.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 from typing import Any, Literal
 
 import structlog
 from pydantic import BaseModel, ConfigDict
 from pyiceberg.table import Table as IcebergTable
 
-from clients.metric_reporter import MetricReporter
 from core.sinks import ElasticsearchSink, IcebergSink, Sink
 from core.transformer import SinkResult
 from id_minter.config import ID_MINTER_CONFIG, IdMinterConfig
@@ -74,16 +72,10 @@ def build_runtime(
     res = resolver or MintingResolver(cfg)
     iceberg_table = None
     if cfg.enable_iceberg_writes:
-        # The table is experimental, so failing to load or create it must not stop minting.
-        try:
-            iceberg_table = get_works_identified_table(
-                use_rest_api_table=iceberg_table_mode == "rest",
-                create_if_not_exists=create_iceberg_table,
-            )
-        except Exception:
-            logger.exception(
-                "Could not load the Iceberg table; skipping Iceberg writes"
-            )
+        iceberg_table = get_works_identified_table(
+            use_rest_api_table=iceberg_table_mode == "rest",
+            create_if_not_exists=create_iceberg_table,
+        )
 
     return IdMinterRuntime(
         config=cfg,
@@ -92,28 +84,6 @@ def build_runtime(
         target_es_mode=target_es_mode,
         iceberg_table=iceberg_table,
     )
-
-
-def publish_iceberg_failure_count(config: IdMinterConfig, result: SinkResult) -> None:
-    """
-    Temporary helper publishing rows rejected by the experimental sink as a metric.
-    The sink is experimental, so a failure to publish must not fail the run.
-    """
-    logger.info("Iceberg writes complete", failure_count=len(result.failed_ids))
-    if config.pipeline_date == "dev":
-        return
-    try:
-        MetricReporter("catalogue_graph_pipeline").put_metric_data(
-            metric_name="iceberg_failure_count",
-            value=len(result.failed_ids),
-            timestamp=datetime.now(),
-            dimensions={
-                "pipeline_date": config.pipeline_date,
-                "pipeline_step": IdMinterReport.label,
-            },
-        )
-    except Exception:
-        logger.exception("Could not publish the Iceberg failure count")
 
 
 def execute(
@@ -156,23 +126,18 @@ def execute(
     )
     transformer = IdMintingTransformer(elastic_source, resolver=runtime.resolver)
 
-    # Documents also go to an experimental Iceberg table when enabled.
+    # A failed Iceberg append raises, and the partition is replayed into both sinks.
     sinks: list[Sink] = [ElasticsearchSink(target_client, target_index)]
     if runtime.iceberg_table is not None:
         sinks.append(IcebergSink(runtime.iceberg_table, works_identified_row))
 
-    result, *iceberg_results = transformer.stream_to_many(*sinks)
+    result = transformer.stream_to_many(*sinks)[0]
 
     # Superseded works are forwarded too: the matcher reads the newer copy, and a run
     # that died between indexing and publishing is covered by the next one.
     ids_to_publish = result.accepted_ids + result.superseded_ids
     if runtime.config.downstream_sns_topic_arn and ids_to_publish:
         publish_ids_to_sns(runtime.config.downstream_sns_topic_arn, ids_to_publish)
-
-    # Published here, not through the report, so the experimental sink's results
-    # don't have to be threaded through the handler. Remove with the experiment.
-    for iceberg_result in iceberg_results:
-        publish_iceberg_failure_count(runtime.config, iceberg_result)
 
     return result
 

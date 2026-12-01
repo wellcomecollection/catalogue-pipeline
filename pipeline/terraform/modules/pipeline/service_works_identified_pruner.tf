@@ -165,7 +165,9 @@ resource "aws_cloudwatch_metric_alarm" "works_identified_pruner_errors" {
 
 # A run that prunes reports no superseded rows, and one below the threshold
 # reports fewer than the threshold. Three runs at or above it mean the table is
-# growing and the pruner is not keeping up. An hour without a run counts too.
+# growing and the pruner is not keeping up. Three hours without a report move
+# the alarm to INSUFFICIENT_DATA, which notifies too. A new alarm starts in that
+# state, so it does not notify before the first run.
 resource "aws_cloudwatch_metric_alarm" "works_identified_superseded_rows" {
   count = var.enable_experimental_merger ? 1 : 0
 
@@ -178,38 +180,14 @@ resource "aws_cloudwatch_metric_alarm" "works_identified_superseded_rows" {
   period              = 3600
   statistic           = "Maximum"
   threshold           = local.works_identified_pruner_threshold
-  treat_missing_data  = "breaching"
+  treat_missing_data  = "missing"
 
   dimensions = {
     pipeline_date = var.pipeline_date
     pipeline_step = "works_identified_pruner"
   }
 
-  alarm_actions = [local.monitoring_infra["chatbot_topic_arn"]]
-  tags          = local.works_identified_pruner_alarm_tags
-}
-
-# The id minter only logs and counts an append it had to give up on, and those
-# rows are then missing from the table.
-resource "aws_cloudwatch_metric_alarm" "works_identified_append_failures" {
-  count = var.enable_experimental_merger ? 1 : 0
-
-  alarm_name          = "works-identified-append-failures-${var.pipeline_date}"
-  alarm_description   = "[component=catalogue-graph severity=medium] The id minter failed to append works to the works_identified table"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "iceberg_failure_count"
-  namespace           = "catalogue_graph_pipeline"
-  period              = 300
-  statistic           = "Sum"
-  threshold           = 0
-  treat_missing_data  = "notBreaching"
-
-  dimensions = {
-    pipeline_date = var.pipeline_date
-    pipeline_step = "id_minter"
-  }
-
-  alarm_actions = [local.monitoring_infra["chatbot_topic_arn"]]
-  tags          = local.works_identified_pruner_alarm_tags
+  alarm_actions             = [local.monitoring_infra["chatbot_topic_arn"]]
+  insufficient_data_actions = [local.monitoring_infra["chatbot_topic_arn"]]
+  tags                      = local.works_identified_pruner_alarm_tags
 }

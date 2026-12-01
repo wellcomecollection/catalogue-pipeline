@@ -89,7 +89,7 @@ class TestWorksIdentifiedSink:
         assert table.append.call_count == 2
         assert table.refresh.call_count == 2
 
-    def test_gives_up_when_the_time_budget_runs_out(
+    def test_raises_when_the_time_budget_runs_out(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         table = MagicMock()
@@ -105,11 +105,8 @@ class TestWorksIdentifiedSink:
 
         with freeze_time() as clock:
             monkeypatch.setattr("time.sleep", sleep)
-            result = IcebergSink(table, works_identified_row).write(documents)
+            with pytest.raises(CommitFailedException):
+                IcebergSink(table, works_identified_row).write(documents)
 
-        # Every document is reported as failed rather than raising into the run.
-        assert result.accepted == []
-        assert [document for document, _ in result.failed] == documents
-        assert all(isinstance(e, CommitFailedException) for _, e in result.failed)
         assert table.append.call_count == len(sleeps) + 1
         assert sum(sleeps) == pytest.approx(COMMIT_BACKOFF_MAX_TIME)

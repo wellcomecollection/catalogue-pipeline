@@ -46,7 +46,7 @@ ES_TARGET_INDEX_PREFIX = os.getenv("ES_TARGET_INDEX_PREFIX", "works-identified")
 DOWNSTREAM_SNS_TOPIC_ARN = os.getenv("DOWNSTREAM_SNS_TOPIC_ARN")
 
 # ---------------------------------------------------------------------------
-# Write works to an experimental append-only Iceberg table, alongside Elasticsearch.
+# Write works to the works_identified Iceberg table, alongside Elasticsearch.
 # ---------------------------------------------------------------------------
 ENABLE_ICEBERG_WRITES = os.getenv("ENABLE_ICEBERG_WRITES", "false").lower() == "true"
 
