@@ -125,6 +125,12 @@ variable "batch_merger_index_date" {
   description = "The date of the works-denormalised and images-initial indices the batch merger writes to. Set with the elastic_indices variable of the same name."
 }
 
+variable "batch_merger_max_concurrency" {
+  type        = number
+  default     = 5
+  description = "How many merge group Lambdas the batch merger runs at once. Each one writes to the pipeline's Elasticsearch cluster."
+}
+
 variable "image_inferrer_max_concurrency" {
   type        = number
   default     = 10
