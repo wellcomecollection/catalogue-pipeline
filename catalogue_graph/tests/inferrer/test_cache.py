@@ -184,7 +184,7 @@ class TestTables:
     ) -> None:
         _append_rows(features_table, _features_row("img00001"))
 
-        table = get_iceberg_table(features_config)
+        table = get_iceberg_table(features_config, create_if_not_exists=True)
 
         assert table.name() == features_table.name()
         assert table.scan().to_arrow().num_rows == 1
@@ -238,28 +238,46 @@ class TestRows:
             "thumbnail_sha256": "sha-1",
         }
 
-    def test_missing_colour_and_aspect_ratio_are_stored_as_null(
-        self, image_properties_table: IcebergTable
+    @pytest.mark.parametrize(
+        "inferred",
+        [
+            InferredData(features=[0.5], palette_embedding=[0.5], aspect_ratio=1.5),
+            InferredData(
+                features=[0.5], palette_embedding=[0.5], average_color_hex="#aabbcc"
+            ),
+        ],
+    )
+    def test_document_without_a_colour_or_an_aspect_ratio_is_not_written(
+        self, image_properties_table: IcebergTable, inferred: InferredData
     ) -> None:
-        inferred = InferredData(features=[0.5], palette_embedding=[0.5])
-        document = _document("img00001", inferred)
-
-        _append_rows(
+        sink = IcebergSink(
             image_properties_table,
-            image_properties_row(document, WRITTEN, PALETTE_V1),
+            partial(image_properties_row, palette_encoder_version=PALETTE_V1),
         )
 
-        reader = image_properties_reader(image_properties_table, PALETTE_V1)
-        [read] = reader.read_rows(["img00001"]).to_dicts()
-        assert read["average_color_hex"] is None
-        assert read["aspect_ratio"] is None
+        with pytest.raises(pa.ArrowInvalid, match="non-nullable"):
+            sink.write([_document("img00001", inferred)])
+
+        assert image_properties_table.current_snapshot() is None
+
+    def test_document_without_a_thumbnail_hash_is_not_written(
+        self, features_table: IcebergTable
+    ) -> None:
+        document = _document("img00001", _inferred())
+        del document.body["state"]["thumbnailSha256"]
+        sink = IcebergSink(features_table, partial(features_row, model_identity=VGG16))
+
+        with pytest.raises(pa.ArrowInvalid, match="non-nullable"):
+            sink.write([document])
+
+        assert features_table.current_snapshot() is None
 
 
 class TestReader:
     def test_empty_table_reads_as_no_rows(self, features_table: IcebergTable) -> None:
         reader = features_reader(features_table, VGG16)
 
-        assert reader.snapshot_id is None
+        assert reader.snapshot_reader.snapshot_id is None
         assert reader.read_keys().columns == ["id", "thumbnail_url", "written_at"]
         assert reader.read_keys().is_empty()
         assert reader.read_rows(["img00001"]).is_empty()
@@ -403,8 +421,9 @@ class TestReader:
             _features_row("img00002"),
         )
 
-        assert pinned.snapshot_id is not None
-        later_step = features_reader(features_table, VGG16, pinned.snapshot_id)
+        pinned_id = pinned.snapshot_reader.snapshot_id
+        assert pinned_id is not None
+        later_step = features_reader(features_table, VGG16, pinned_id)
         for reader in (pinned, later_step):
             assert reader.read_keys()["id"].to_list() == ["img00001"]
             rows = reader.read_rows(["img00001", "img00002"])
@@ -412,11 +431,11 @@ class TestReader:
             assert reader.read_bucket(bucket)["features"].to_list() == [[0.25] * 8]
 
         current = features_reader(features_table, VGG16)
-        assert current.snapshot_id != pinned.snapshot_id
+        assert current.snapshot_reader.snapshot_id != pinned_id
         assert sorted(current.read_keys()["id"]) == ["img00001", "img00002"]
         assert current.read_rows(["img00001"])["features"].to_list() == [[0.75] * 8]
 
-    def test_reading_a_bucket_of_a_table_with_another_bucket_count_raises(self) -> None:
+    def test_reader_of_a_table_with_another_partition_spec_raises(self) -> None:
         four_buckets = PartitionSpec(
             PartitionField(2, 1000, IdentityTransform(), "model_identity"),
             PartitionField(1, 1001, BucketTransform(4), "id_bucket"),
@@ -426,9 +445,7 @@ class TestReader:
         )
         table = get_iceberg_table(config, create_if_not_exists=True)
         try:
-            _append_rows(table, _features_row("img00001"))
-
-            with pytest.raises(ValueError, match="id buckets"):
-                features_reader(table, VGG16).read_bucket(0)
+            with pytest.raises(ValueError, match="partition spec"):
+                features_reader(table, VGG16)
         finally:
             table.catalog.drop_table(table.name())
