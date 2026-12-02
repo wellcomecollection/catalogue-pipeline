@@ -1,15 +1,19 @@
-"""Fetches rows of an Iceberg table by key without decoding the whole table."""
+"""Reads rows of an append-only Iceberg table from its data files."""
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from functools import cached_property
 from itertools import batched
+from typing import Any
 
 import polars as pl
 import pyarrow as pa
-from pyiceberg.expressions import BooleanExpression
 from pyiceberg.io.pyarrow import schema_to_pyarrow
 from pyiceberg.manifest import DataFile
-from pyiceberg.table import ALWAYS_TRUE
 from pyiceberg.table import Table as IcebergTable
+
+# A filtered scan over small files holds far more memory than the rows it
+# returns, so the files are scanned a few at a time.
+FILES_PER_SCAN = 20
 
 
 def latest_row_index(
@@ -28,89 +32,105 @@ def latest_row_index(
     return latest["index"]
 
 
-class IcebergTableLookup:
-    """Reads rows by key with a filtered polars scan over a snapshot's data files.
+class IcebergSnapshotReader:
+    """Reads the rows of an append-only Iceberg table as they were at one snapshot.
 
-    A sizeable set of random keys reads nearly the whole table, since a file has
-    only a few row groups and polars skips a row group only when its key range
-    holds none of the wanted keys. What polars saves is decoding: it evaluates
-    the key filter first and decodes only the pages holding matching rows, where
-    a pyiceberg scan decodes every row group and filters afterwards.
+    The snapshot is the one given, or the table's current one when the reader is
+    created. Rows appended afterwards are not read. A reader of a table that has no
+    snapshot yet reads no rows.
 
-    A filtered scan over small files holds far more memory than the rows it
-    returns, so the files are scanned a few at a time and each result copied
-    out before the next batch.
-
-    Delete files are not applied, so the table must be append-only.
+    Rows are read from the data files with polars, which applies the key filter
+    first and decodes only the pages holding matching rows. A pyiceberg scan
+    decodes every row group and filters afterwards. A large set of scattered keys
+    still reads nearly every file, because polars skips a row group only when none
+    of the keys fall in its key range. Delete files are not applied.
     """
 
-    FILES_PER_SCAN = 20
-
     def __init__(
-        self, files: Sequence[str], key: str, no_rows: pl.DataFrame | None = None
+        self, table: IcebergTable, key_column: str, snapshot_id: int | None = None
     ) -> None:
-        self.files = list(files)
-        self.key = key
-        # What a fetch returns when there are no files to read.
-        self.no_rows = no_rows
-
-    @classmethod
-    def for_snapshot(
-        cls,
-        table: IcebergTable,
-        key: str,
-        snapshot_id: int | None = None,
-        row_filter: BooleanExpression = ALWAYS_TRUE,
-        file_filter: Callable[[DataFile], bool] | None = None,
-    ) -> "IcebergTableLookup":
-        """A lookup over the snapshot's data files that the two filters select.
-
-        The row filter only selects files, by their partition and column ranges.
-        """
-        if snapshot_id is not None and table.snapshot_by_id(snapshot_id) is None:
+        if snapshot_id is None:
+            snapshot = table.current_snapshot()
+            snapshot_id = snapshot.snapshot_id if snapshot else None
+        elif table.snapshot_by_id(snapshot_id) is None:
             raise ValueError(f"{'.'.join(table.name())} has no snapshot {snapshot_id}")
-        files = []
-        scan = table.scan(row_filter=row_filter, snapshot_id=snapshot_id)
-        for task in scan.plan_files():
-            if task.delete_files:
-                raise ValueError(f"{'.'.join(table.name())} has delete files")
-            if file_filter is None or file_filter(task.file):
-                files.append(task.file.file_path.removeprefix("file://"))
-        unfiltered = row_filter == ALWAYS_TRUE and file_filter is None
-        if not files and unfiltered:
-            raise ValueError(f"{'.'.join(table.name())} has no data files")
-        schema = schema_to_pyarrow(table.schema())
-        no_rows = pl.DataFrame(pa.Table.from_pylist([], schema=schema))
-        return cls(files, key, no_rows)
+        self.table = table
+        self.key_column = key_column
+        # None while the table has no snapshot.
+        self.snapshot_id = snapshot_id
 
-    def fetch(
+    def data_files(
+        self, partition: Mapping[str, Collection[Any]] | None = None
+    ) -> list[str]:
+        """Paths of the snapshot's data files.
+
+        With `partition`, only the files whose value of each named partition field is
+        among the values given for it.
+        """
+        paths = []
+        for file in self._files:
+            if self._in_partition(file, partition or {}):
+                paths.append(file.file_path.removeprefix("file://"))
+        return paths
+
+    @cached_property
+    def _files(self) -> list[DataFile]:
+        """The snapshot's data files, listed once."""
+        if self.snapshot_id is None:
+            return []
+        files = []
+        for task in self.table.scan(snapshot_id=self.snapshot_id).plan_files():
+            if task.delete_files:
+                raise ValueError(f"{'.'.join(self.table.name())} has delete files")
+            files.append(task.file)
+        return files
+
+    def _in_partition(
+        self, file: DataFile, partition: Mapping[str, Collection[Any]]
+    ) -> bool:
+        spec = self.table.specs()[file.spec_id]
+        field_names = [field.name for field in spec.fields]
+        for name, values in partition.items():
+            if name not in field_names:
+                raise ValueError(
+                    f"{'.'.join(self.table.name())} is not partitioned by {name}"
+                )
+            if file.partition[field_names.index(name)] not in values:
+                return False
+        return True
+
+    def read_rows(
         self,
-        keys: Iterable[str] | None,
         columns: Sequence[str],
+        keys: Iterable[str] | None = None,
         latest_by: Sequence[str] = (),
+        partition: Mapping[str, Collection[Any]] | None = None,
     ) -> pl.DataFrame:
-        """The wanted rows with the given columns, or every row when `keys` is None.
+        """The snapshot's rows with the given columns, of the given keys or of all.
 
         With `latest_by`, one row per key: the one sorting highest on those columns.
+        With `partition`, only the rows of the data files in those partitions.
         """
-        if not self.files and self.no_rows is not None:
-            return self.no_rows.select(columns)
-        needed = list(dict.fromkeys([self.key, *columns, *latest_by]))
-        wanted = None if keys is None else list(keys)
+        files = self.data_files(partition)
+        if not files:
+            schema = schema_to_pyarrow(self.table.schema())
+            return pl.DataFrame(pa.Table.from_pylist([], schema=schema)).select(columns)
+        scan_columns = list(dict.fromkeys([self.key_column, *columns, *latest_by]))
+        scan_keys = None if keys is None else list(keys)
         rows = pl.concat(
-            self._scan(files, needed, wanted)
-            for files in batched(self.files, self.FILES_PER_SCAN)
+            self._scan(batch, scan_columns, scan_keys)
+            for batch in batched(files, FILES_PER_SCAN)
         )
         if latest_by:
-            rows = rows[latest_row_index(rows, self.key, latest_by)]
+            rows = rows[latest_row_index(rows, self.key_column, latest_by)]
         return rows.select(columns)
 
     def _scan(
-        self, files: Sequence[str], needed: list[str], wanted: list[str] | None
+        self, files: Sequence[str], columns: list[str], keys: list[str] | None
     ) -> pl.DataFrame:
-        scan = pl.scan_parquet(list(files)).select(needed)
-        if wanted is not None:
-            scan = scan.filter(pl.col(self.key).is_in(wanted))
+        scan = pl.scan_parquet(list(files)).select(columns)
+        if keys is not None:
+            scan = scan.filter(pl.col(self.key_column).is_in(keys))
         rows = scan.collect(engine="streaming")
         # Copy out the matching rows so the scan's memory is released.
         return rows.select(pl.all().gather(pl.int_range(pl.len())))

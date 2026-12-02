@@ -70,10 +70,10 @@ IMAGE_PROPERTIES_ICEBERG_SCHEMA = Schema(
         required=True,
     ),
     NestedField(
-        field_id=4, name="average_color_hex", field_type=StringType(), required=False
+        field_id=4, name="average_color_hex", field_type=StringType(), required=True
     ),
     NestedField(
-        field_id=5, name="aspect_ratio", field_type=DoubleType(), required=False
+        field_id=5, name="aspect_ratio", field_type=DoubleType(), required=True
     ),
     NestedField(
         field_id=6, name="thumbnail_url", field_type=StringType(), required=True
@@ -87,7 +87,7 @@ IMAGE_PROPERTIES_ICEBERG_SCHEMA = Schema(
 )
 
 
-def _partition_spec(version_column: str) -> PartitionSpec:
+def partition_spec(version_column: str) -> PartitionSpec:
     """A spec that partitions by the version column, then by a bucket of the image id."""
     return PartitionSpec(
         PartitionField(
@@ -105,8 +105,8 @@ def _partition_spec(version_column: str) -> PartitionSpec:
     )
 
 
-FEATURES_PARTITION_SPEC = _partition_spec(FEATURES_VERSION_COLUMN)
-IMAGE_PROPERTIES_PARTITION_SPEC = _partition_spec(IMAGE_PROPERTIES_VERSION_COLUMN)
+FEATURES_PARTITION_SPEC = partition_spec(FEATURES_VERSION_COLUMN)
+IMAGE_PROPERTIES_PARTITION_SPEC = partition_spec(IMAGE_PROPERTIES_VERSION_COLUMN)
 
 CACHE_SORT_ORDER = SortOrder(SortField(source_id=1, transform=IdentityTransform()))
 
