@@ -11,14 +11,11 @@ UNCATALOGUED_NOTE_PREFIX = "UNCATALOGUED"
 ORDERED_LABEL = "Ordered for Wellcome Collection"
 AWAITING_CATALOGUING_LABEL = "Awaiting cataloguing for Wellcome Collection"
 
-# An item created by a FOLIO order starts at On order and moves to In process when
-# received. Matched exactly: "In process (non-requestable)" is a digitisation status.
+# Labels for the shared package's ON_ORDER_STATUSES, which says which statuses are on order.
 ON_ORDER_STATUS_LABELS = {
     "On order": ORDERED_LABEL,
     "In process": AWAITING_CATALOGUING_LABEL,
 }
-# FOLIO's status for an ordered item whose order was closed before it arrived.
-ORDER_CLOSED_STATUS = "Order closed"
 
 
 def on_order_location(label: str) -> PhysicalLocation:

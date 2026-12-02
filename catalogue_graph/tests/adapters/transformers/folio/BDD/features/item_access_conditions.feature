@@ -2,11 +2,12 @@ Feature: FOLIO item access conditions
   Each FOLIO item with a location gets one access condition on that location,
   from the first matching row of the decision table agreed in platform#6589
   (docs/folio/access-conditions/decision-table.md, with the rows in
-  src/adapters/transformers/folio/access_rules/rules.csv). The rule ids below
-  are the table's own.
+  packages/folio_inventory/src/folio_inventory/access_rules/rules.csv). The rule
+  ids below are the table's own.
 
-  The table's open-request row isn't covered, because only the items service
+  The table's open-request row isn't covered here, because only the items API
   (platform#6654) knows about open requests, so the transform never reaches it.
+  The shared package's tests cover it.
 
   Background:
     Given a MARC record with field 001 "abc123"
