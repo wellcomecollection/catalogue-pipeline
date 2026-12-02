@@ -10,13 +10,12 @@ so it has its own SSM-backed configuration in ``folio.config``.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable
 from itertools import batched
-from typing import cast
 
 import httpx
 import structlog
+from folio_inventory.decode import decode_records
 
 from adapters.extractors.oai_pmh.folio.enrichment.models import (
     InventoryFetch,
@@ -84,44 +83,4 @@ class FolioInventoryClient:
             },
         )
         response.raise_for_status()
-        return parse_inventory_records(_parse_records(response))
-
-
-def _parse_records(response: httpx.Response) -> list[dict]:
-    """Parse the response body into a list of record dicts.
-
-    The live endpoint streams **concatenated** JSON objects
-    (``{...}{...}`` with no array brackets or newline delimiters). We also tolerate a
-    JSON array or a single object wrapping the records.
-    """
-    text = response.text.strip()
-    if not text:
-        return []
-
-    try:
-        payload = response.json()
-    except json.JSONDecodeError:
-        # Streamed/concatenated (or newline-delimited) JSON objects.
-        return _decode_json_stream(text)
-
-    if isinstance(payload, list):
-        return cast("list[dict]", payload)
-    if isinstance(payload, dict):
-        return [payload]
-    return []
-
-
-def _decode_json_stream(text: str) -> list[dict]:
-    """Decode a run of JSON objects with no separators (or whitespace/newlines)."""
-    decoder = json.JSONDecoder()
-    records: list[dict] = []
-    idx, length = 0, len(text)
-    while idx < length:
-        while idx < length and text[idx].isspace():
-            idx += 1
-        if idx >= length:
-            break
-        obj, end = decoder.raw_decode(text, idx)
-        records.append(obj)
-        idx = end
-    return records
+        return parse_inventory_records(decode_records(response.text))

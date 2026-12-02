@@ -1,15 +1,18 @@
-"""FOLIO item location type and label, per docs/folio/location-mapping.md (platform#6584)."""
+"""FOLIO location types and labels as pipeline models.
 
-from collections.abc import Iterable
+The rules live in the shared ``folio_inventory`` package, so the items API resolves a
+live item's location type as the transform does.
+"""
+
 from dataclasses import dataclass
 
-import structlog
+from folio_inventory import locations
+from folio_inventory.locations import BOUND_WITH_CODES
 
 from adapters.extractors.oai_pmh.folio.enrichment.models import (
     FolioEnrichedItem,
     FolioLocation,
 )
-from ingestor.models.display.location_type import LOCATION_LABEL_MAPPING
 from models.pipeline.location import (
     ClosedStores,
     LocationType,
@@ -17,27 +20,14 @@ from models.pipeline.location import (
     OpenShelves,
 )
 
-logger = structlog.get_logger(__name__)
+__all__ = [
+    "BOUND_WITH_CODES",
+    "ResolvedLocation",
+    "resolve_location",
+    "resolve_locations",
+]
 
-# Typed by library, so a location added to one of these libraries needs no change here.
-LIBRARY_LOCATION_TYPES: dict[str, LocationType] = {
-    "Closed stores": ClosedStores,
-    "Offsite (DS)": ClosedStores,
-    "Open shelves": OpenShelves,
-    "On Exhibition": OnExhibition,
-}
-
-# Exceptions to the library rule, keyed on code because several locations were renamed.
-CODE_LOCATION_TYPES: dict[str, LocationType] = {
-    "DIGITISATION": ClosedStores,
-    "axce": ClosedStores,
-    "axcc": ClosedStores,
-    "hicon": ClosedStores,
-}
-NO_LOCATION_CODES = frozenset({"none", "migration", "elro", "ILL", "ACQL", "enhal"})
-
-# "Bound in above" and "contained in above": typed from the instance's other items.
-BOUND_WITH_CODES = frozenset({"bwith", "cwith"})
+LOCATION_TYPES = {t.id: t for t in (ClosedStores, OpenShelves, OnExhibition)}
 
 
 @dataclass(frozen=True)
@@ -46,73 +36,27 @@ class ResolvedLocation:
     label: str
 
 
-def is_bound_with(item: FolioEnrichedItem) -> bool:
-    location = item.effective_location
-    return location is not None and location.code in BOUND_WITH_CODES
-
-
-def resolve_own_location(item: FolioEnrichedItem) -> ResolvedLocation | None:
-    """The type and label of an item's effective location."""
-    return resolve_location(item.effective_location, item_id=item.id)
+def _with_location_type(
+    resolved: locations.ResolvedLocation | None,
+) -> ResolvedLocation | None:
+    """The package's location with its type id swapped for the pipeline's LocationType."""
+    if resolved is None:
+        return None
+    return ResolvedLocation(LOCATION_TYPES[resolved.location_type], resolved.label)
 
 
 def resolve_location(
     location: FolioLocation | None, **log_context: str
 ) -> ResolvedLocation | None:
     """The type and label of a FOLIO location; log_context identifies its record in warnings."""
-    if location is None or location.code in NO_LOCATION_CODES:
-        return None
-
-    location_type = CODE_LOCATION_TYPES.get(
-        location.code
-    ) or LIBRARY_LOCATION_TYPES.get(location.library_name or "")
-    if location_type is None:
-        logger.warning(
-            "Unmapped FOLIO location",
-            **log_context,
-            location_code=location.code,
-            library=location.library_name,
-        )
-        return None
-
-    if location_type == ClosedStores:
-        return ResolvedLocation(location_type, LOCATION_LABEL_MAPPING[ClosedStores.id])
-    if location.name is None:
-        logger.warning(
-            "FOLIO location has no name", **log_context, location_code=location.code
-        )
-        return None
-    return ResolvedLocation(location_type, location.name)
-
-
-def bound_with_location(
-    own_locations: Iterable[ResolvedLocation | None],
-) -> ResolvedLocation | None:
-    """The one location shared by the instance's other items, as Sierra does per bib.
-
-    Items without a location are ignored; if the rest disagree there is no location.
-    """
-    # Distinct host locations; keyed by value because LocationType isn't hashable.
-    candidates = {
-        (loc.location_type.id, loc.label): loc
-        for loc in own_locations
-        if loc is not None
-    }
-    if len(candidates) == 1:
-        return next(iter(candidates.values()))
-    if candidates:
-        logger.warning(
-            "Bound-with item has ambiguous host locations",
-            locations=sorted(candidates),
-        )
-    return None
+    return _with_location_type(locations.resolve_location(location, **log_context))
 
 
 def resolve_locations(
     items: list[FolioEnrichedItem],
 ) -> dict[str, ResolvedLocation | None]:
     """Resolve every item's location by item id, applying the bound-with fallback."""
-    bound_with = [i for i in items if is_bound_with(i)]
-    own = {i.id: resolve_own_location(i) for i in items if not is_bound_with(i)}
-    host = bound_with_location(own.values()) if bound_with else None
-    return own | {i.id: host for i in bound_with}
+    return {
+        item_id: _with_location_type(resolved)
+        for item_id, resolved in locations.resolve_locations(items).items()
+    }
