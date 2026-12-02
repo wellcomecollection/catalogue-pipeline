@@ -24,14 +24,20 @@ class InferredData(SerialisableModel):
 class AugmentedImageState(ImageState):
     inferred_data: InferredData
     augmented_time: str | None = None
+    # Hash of the thumbnail bytes the data was inferred from.
+    thumbnail_sha256: str | None = None
 
 
-class AugmentedImage(IndexableRecord):
-    state: AugmentedImageState
+class BaseImage(SerialisableModel):
+    state: ImageState
     source: ParentWork
     locations: list[DigitalLocation]
     version: int
     modified_time: str
+
+
+class AugmentedImage(BaseImage, IndexableRecord):
+    state: AugmentedImageState
 
     def get_id(self) -> str:
         return self.state.id()

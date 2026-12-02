@@ -5,6 +5,7 @@ import polars as pl
 import pyarrow as pa
 import pytest
 from pyiceberg.catalog.sql import SqlCatalog
+from pyiceberg.expressions import EqualTo
 
 from adapters.utils.iceberg_lookup import IcebergTableLookup
 
@@ -111,3 +112,50 @@ def test_for_snapshot_rejects_a_table_without_data(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="no data files"):
         IcebergTableLookup.for_snapshot(table, key="id")
+
+
+def test_fetch_without_keys_returns_every_row(files: list[str]) -> None:
+    rows = IcebergTableLookup(files, key="id").fetch(None, columns=("id", "content"))
+
+    assert sorted(rows["content"]) == ["a v1", "a v2", "b v1 early", "b v1 late", "c"]
+
+
+def test_for_snapshot_reads_only_the_files_the_filters_select(tmp_path: Path) -> None:
+    catalog = SqlCatalog(
+        "test", uri=f"sqlite:///{tmp_path}/catalog.db", warehouse=f"file://{tmp_path}"
+    )
+    catalog.create_namespace("ns")
+    arrow = pa.table({"id": ["aaaaaaaa"], "content": ["first"]})
+    table = catalog.create_table("ns.t", schema=arrow.schema)
+    table.append(arrow)
+    table.append(pa.table({"id": ["bbbbbbbb"], "content": ["second"]}))
+
+    by_rows = IcebergTableLookup.for_snapshot(
+        table, key="id", row_filter=EqualTo("id", "bbbbbbbb")
+    )
+    by_file = IcebergTableLookup.for_snapshot(
+        table, key="id", file_filter=lambda file: file.lower_bounds[1] == b"aaaaaaaa"
+    )
+
+    assert by_rows.fetch(None, columns=("content",))["content"].to_list() == ["second"]
+    assert by_file.fetch(None, columns=("content",))["content"].to_list() == ["first"]
+
+
+def test_for_snapshot_returns_no_rows_when_the_filters_select_no_file(
+    tmp_path: Path,
+) -> None:
+    catalog = SqlCatalog(
+        "test", uri=f"sqlite:///{tmp_path}/catalog.db", warehouse=f"file://{tmp_path}"
+    )
+    catalog.create_namespace("ns")
+    arrow = pa.table({"id": ["aaaaaaaa"], "content": ["first"]})
+    table = catalog.create_table("ns.t", schema=arrow.schema)
+    table.append(arrow)
+
+    lookup = IcebergTableLookup.for_snapshot(
+        table, key="id", row_filter=EqualTo("id", "zzzzzzzz")
+    )
+    rows = lookup.fetch(None, columns=("id", "content"))
+
+    assert rows.columns == ["id", "content"]
+    assert rows.is_empty()
