@@ -21,7 +21,7 @@ from pathlib import Path
 import structlog
 from elasticsearch import Elasticsearch
 
-from inferrer.adapters import FEATURE_VECTOR_SIZE, INFERRERS, call_inferrer
+from inferrer.adapters import FEATURE_VECTOR_SIZE, call_inferrer
 from inferrer.aspect_ratio import aspect_ratio
 from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import (
@@ -132,16 +132,17 @@ def _build_augmented(image: InitialImage, inferred: InferredData) -> AugmentedIm
     )
 
 
-def _infer_in_process(image_id: str, path: Path, inferrers: frozenset[str]) -> dict:
-    """Compute the named inferrers' data from the downloaded image."""
-    if not inferrers:
+def _infer_in_process(image_id: str, path: Path) -> dict:
+    """Compute the data of the inferrers the manager runs itself from the downloaded image."""
+    config = INFERENCE_CONFIG
+    if not config.aspect_ratio_in_process and not config.palette_in_process:
         return {}
     image_bytes = path.read_bytes()
     result: dict = {}
     try:
-        if "aspect_ratio" in inferrers:
+        if config.aspect_ratio_in_process:
             result["aspect_ratio"] = aspect_ratio(image_bytes)
-        if "palette" in inferrers:
+        if config.palette_in_process:
             result.update(palette(image_bytes))
     # Pillow raises OSError for a truncated image and a subclass for an unknown format.
     except OSError as e:
@@ -159,15 +160,14 @@ def augment_image(image: InitialImage) -> AugmentedImage:
     try:
         partial: dict = {"features": [], "palette_embedding": []}
         url = file_url(path)
-        in_process = INFERENCE_CONFIG.in_process_inferrers
-        sidecars = [inf for inf in INFERRERS if inf.name not in in_process]
+        sidecars = INFERENCE_CONFIG.sidecars
         with ThreadPoolExecutor(max_workers=len(sidecars)) as pool:
             for result in pool.map(
                 lambda inf: call_inferrer(inf, url, REQUEST_TIMEOUT),
                 sidecars,
             ):
                 partial.update(result)
-        partial.update(_infer_in_process(image.state.id(), path, in_process))
+        partial.update(_infer_in_process(image.state.id(), path))
         inferred = InferredData(**partial)
         validate_inferred(image.state.id(), inferred)
         return _build_augmented(image, inferred)

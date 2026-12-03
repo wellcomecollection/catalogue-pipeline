@@ -1,5 +1,11 @@
 import pytest
 
+from inferrer.adapters import (
+    ASPECT_RATIO_INFERRER,
+    FEATURE_INFERRER,
+    PALETTE_INFERRER,
+    Inferrer,
+)
 from inferrer.config import ImageInferenceConfig
 
 
@@ -34,14 +40,28 @@ def test_from_env_reads_the_palette_setting(
     )
 
 
-def test_in_process_inferrers_names_the_inferrers_switched_on() -> None:
-    assert ImageInferenceConfig().in_process_inferrers == frozenset()
-    assert ImageInferenceConfig(
-        aspect_ratio_in_process=True
-    ).in_process_inferrers == frozenset({"aspect_ratio"})
-    assert ImageInferenceConfig(
-        palette_in_process=True
-    ).in_process_inferrers == frozenset({"palette"})
-    assert ImageInferenceConfig(
-        aspect_ratio_in_process=True, palette_in_process=True
-    ).in_process_inferrers == frozenset({"aspect_ratio", "palette"})
+@pytest.mark.parametrize(
+    ("config", "sidecars"),
+    [
+        (
+            ImageInferenceConfig(),
+            [FEATURE_INFERRER, PALETTE_INFERRER, ASPECT_RATIO_INFERRER],
+        ),
+        (
+            ImageInferenceConfig(aspect_ratio_in_process=True),
+            [FEATURE_INFERRER, PALETTE_INFERRER],
+        ),
+        (
+            ImageInferenceConfig(palette_in_process=True),
+            [FEATURE_INFERRER, ASPECT_RATIO_INFERRER],
+        ),
+        (
+            ImageInferenceConfig(aspect_ratio_in_process=True, palette_in_process=True),
+            [FEATURE_INFERRER],
+        ),
+    ],
+)
+def test_sidecars_leave_out_the_inferrers_run_in_process(
+    config: ImageInferenceConfig, sidecars: list[Inferrer]
+) -> None:
+    assert config.sidecars == sidecars

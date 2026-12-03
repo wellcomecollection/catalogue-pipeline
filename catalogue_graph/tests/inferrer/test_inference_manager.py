@@ -153,7 +153,7 @@ def _sidecar_url(name: str) -> str:
     return f"{inferrer.base_url}{inferrer.path}"
 
 
-def _mock_sidecars(query_url: str, in_process: frozenset[str]) -> None:
+def _mock_sidecars(query_url: str, config: ImageInferenceConfig) -> None:
     responses: dict[str, dict] = {
         "feature": {"features_b64": encode_floats([0.1] * FEATURE_VECTOR_SIZE)},
         "palette": {
@@ -162,14 +162,13 @@ def _mock_sidecars(query_url: str, in_process: frozenset[str]) -> None:
         },
         "aspect_ratio": {"aspect_ratio": 1.2},
     }
-    for name, response in responses.items():
-        if name not in in_process:
-            MockRequest.mock_response(
-                method="GET",
-                url=_sidecar_url(name),
-                params={"query_url": query_url},
-                json_data=response,
-            )
+    for inferrer in config.sidecars:
+        MockRequest.mock_response(
+            method="GET",
+            url=_sidecar_url(inferrer.name),
+            params={"query_url": query_url},
+            json_data=responses[inferrer.name],
+        )
 
 
 def _seed_image_for_in_process_inference(
@@ -189,9 +188,7 @@ def _seed_image_for_in_process_inference(
         document=initial_image_doc("imgA", INFO_JSON_URL),
     )
     MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=thumbnail)
-    _mock_sidecars(
-        file_url(local_image_path(image, str(tmp_path))), config.in_process_inferrers
-    )
+    _mock_sidecars(file_url(local_image_path(image, str(tmp_path))), config)
 
 
 def test_handler_computes_the_aspect_ratio_in_process(
