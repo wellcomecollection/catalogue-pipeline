@@ -1,5 +1,7 @@
 """Build catalogue items from a FOLIO instance's items-and-holdings record."""
 
+from folio_inventory.item_status import is_shown, shelved_items
+
 from adapters.extractors.oai_pmh.folio.enrichment.models import (
     FolioEnrichedInstance,
     FolioEnrichedItem,
@@ -11,7 +13,6 @@ from adapters.transformers.folio.access_conditions import (
 )
 from adapters.transformers.folio.locations import ResolvedLocation, resolve_locations
 from adapters.transformers.folio.on_order import (
-    ORDER_CLOSED_STATUS,
     on_order_label,
     on_order_location,
 )
@@ -29,11 +30,10 @@ FOLIO_ITEM_IDENTIFIER_TYPE = Id(id="folio-item")
 
 
 def extract_physical_items(instance: FolioEnrichedInstance) -> list[Item]:
-    # Hidden items are also left out when working out a bound-with item's location.
-    items = [item for item in instance.items if _is_shown(item)]
-    # So are items on order, whose own location is not shown.
-    shelved = [item for item in items if on_order_label(item.status) is None]
-    locations = resolve_locations(shelved)
+    items = [item for item in instance.items if is_shown(item)]
+    # Hidden items and items on order are left out when working out a bound-with
+    # item's location.
+    locations = resolve_locations(shelved_items(instance.items))
     built = [_build_item(item, locations.get(item.id)) for item in items]
     # A generated title is only useful for telling items apart. When every item has
     # the same one it adds nothing, so it is removed. That includes a lone "Copy 1".
@@ -44,11 +44,6 @@ def extract_physical_items(instance: FolioEnrichedInstance) -> list[Item]:
     ):
         return [item.model_copy(update={"title": None}) for item in built]
     return built
-
-
-def _is_shown(item: FolioEnrichedItem) -> bool:
-    # Suppressed items and items that will never arrive are not shown.
-    return not item.suppress_from_discovery and item.status != ORDER_CLOSED_STATUS
 
 
 def _build_item(

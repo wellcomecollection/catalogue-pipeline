@@ -33,9 +33,7 @@ def test_every_row_builds_a_valid_condition(rule: dict[str, str]) -> None:
     }
 
 
-def test_every_input_column_is_a_field_or_the_open_request() -> None:
+def test_every_input_column_is_a_field() -> None:
     # Matching reads fields by column name, so a renamed field would stop matching silently.
     assert set(rules()[0]) >= set(INPUT_COLUMNS)
-    assert set(INPUT_COLUMNS) - {f.name for f in fields(FolioItemData)} == {
-        "open_request"
-    }
+    assert set(INPUT_COLUMNS) <= {f.name for f in fields(FolioItemData)}

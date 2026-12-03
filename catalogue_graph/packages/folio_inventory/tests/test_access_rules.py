@@ -1,4 +1,4 @@
-from folio_inventory.access_rules import AccessResult, FolioItemData, evaluate
+from folio_inventory.access_rules import AccessResult, FolioItemData, evaluate, notes
 from folio_inventory.locations import CLOSED_STORES
 from folio_inventory.models import FolioEnrichedItem
 
@@ -55,3 +55,48 @@ def test_an_item_without_a_location_has_no_location_inputs() -> None:
     data = FolioItemData.from_item(item(status="Available"), CLOSED_STORES)
 
     assert (data.library, data.location_code) == (None, None)
+
+
+def test_an_open_request_on_a_closed_stores_item_makes_it_unavailable() -> None:
+    data = FolioItemData(
+        item_status="Available",
+        statistical_code="ONLINE REQUEST",
+        location_type=CLOSED_STORES,
+        open_request=True,
+    )
+
+    result = evaluate(data)
+
+    assert (result.method, result.status) == (
+        "NotRequestable",
+        "TemporarilyUnavailable",
+    )
+    assert result.note == notes()["in-use"]
+
+
+def test_without_an_open_request_the_same_item_is_requestable() -> None:
+    data = FolioItemData(
+        item_status="Available",
+        statistical_code="ONLINE REQUEST",
+        location_type=CLOSED_STORES,
+    )
+
+    assert evaluate(data).method == "OnlineRequest"
+
+
+def test_an_open_request_does_not_override_an_earlier_row() -> None:
+    # safeguarded comes first in the table, so a safeguarded item stays safeguarded.
+    data = FolioItemData(
+        item_status="Available",
+        statistical_code="SAFEGUARDED",
+        location_type=CLOSED_STORES,
+        open_request=True,
+    )
+
+    assert evaluate(data).status == "Safeguarded"
+
+
+def test_the_open_request_is_passed_through_from_the_item() -> None:
+    assert FolioItemData.from_item(
+        item(), CLOSED_STORES, open_request=True
+    ).open_request
