@@ -14,8 +14,11 @@ parsing, the location typing and the decision table live here once.
 
 - `decode` splits a response body into its records.
 - `models` parses and validates them.
+- `item_status` says which items are shown and which are still on order, and so which
+  items' locations are typed.
 - `locations` types an item's location, including the bound-with fallback.
-- `access_rules` applies the decision table in `access_rules/rules.csv`.
+- `access_rules` applies the decision table in `access_rules/rules.csv`. Its
+  `open_request` input is set only by the items API.
 
 Results are the catalogue's ids and types as plain values, such as `closed-stores` or
 `OnlineRequest`, and each consumer maps them onto its own models.

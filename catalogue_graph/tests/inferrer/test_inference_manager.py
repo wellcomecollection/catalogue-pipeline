@@ -6,7 +6,13 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from inferrer.adapters import FEATURE_VECTOR_SIZE, INFERRERS
+from inferrer.adapters import (
+    ASPECT_RATIO_INFERRER,
+    FEATURE_INFERRER,
+    FEATURE_VECTOR_SIZE,
+    PALETTE_INFERRER,
+    Inferrer,
+)
 from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import ImageDownloadError, file_url, local_image_path
 from inferrer.models import InferenceManagerEvent
@@ -58,7 +64,7 @@ def _mock_inferrers(query_url: str, features: list[float] | None = None) -> None
         },
         "aspect_ratio": {"aspect_ratio": 1.2},
     }
-    for inferrer in INFERRERS:
+    for inferrer in (FEATURE_INFERRER, PALETTE_INFERRER, ASPECT_RATIO_INFERRER):
         MockRequest.mock_response(
             method="GET",
             url=f"{inferrer.base_url}{inferrer.path}",
@@ -149,8 +155,7 @@ def _jpeg(width: int, height: int) -> bytes:
     return buffer.getvalue()
 
 
-def _sidecar_url(name: str) -> str:
-    inferrer = next(inf for inf in INFERRERS if inf.name == name)
+def _sidecar_url(inferrer: Inferrer) -> str:
     return f"{inferrer.base_url}{inferrer.path}"
 
 
@@ -166,7 +171,7 @@ def _mock_sidecars(query_url: str, config: ImageInferenceConfig) -> None:
     for inferrer in config.sidecars:
         MockRequest.mock_response(
             method="GET",
-            url=_sidecar_url(inferrer.name),
+            url=_sidecar_url(inferrer),
             params={"query_url": query_url},
             json_data=responses[inferrer.name],
         )
@@ -257,7 +262,7 @@ def test_handler_calls_only_the_feature_sidecar_when_the_rest_is_in_process(
     assert inferred["averageColorHex"] == "#000000"
     assert inferred["aspectRatio"] == 2.0
     called_urls = [call["url"] for call in MockRequest.calls]
-    assert called_urls == [THUMBNAIL_URL, _sidecar_url("feature")]
+    assert called_urls == [THUMBNAIL_URL, _sidecar_url(FEATURE_INFERRER)]
 
 
 @pytest.mark.parametrize(
@@ -276,7 +281,7 @@ def test_handler_fails_on_an_image_that_cannot_be_opened(
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
     )
-    with pytest.raises(PoisonedImageError, match="Image imgA cannot be opened"):
+    with pytest.raises(PoisonedImageError, match="Image imgA cannot be read"):
         inference_manager.handler(event, es_mode="private")
 
     assert MockElasticsearchClient.inputs == []
@@ -292,7 +297,41 @@ def test_handler_fails_on_a_truncated_image(
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
     )
-    with pytest.raises(PoisonedImageError, match="Image imgA cannot be opened"):
+    with pytest.raises(PoisonedImageError, match="Image imgA cannot be read"):
+        inference_manager.handler(event, es_mode="private")
+
+    assert MockElasticsearchClient.inputs == []
+
+
+def test_handler_fails_on_an_image_truncated_after_its_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    buffer = BytesIO()
+    Image.effect_noise((400, 200), 64).convert("RGB").save(buffer, format="JPEG")
+    truncated = buffer.getvalue()[: len(buffer.getvalue()) // 2]
+    config = ImageInferenceConfig(aspect_ratio_in_process=True, palette_in_process=True)
+    _seed_image_for_in_process_inference(tmp_path, monkeypatch, truncated, config)
+
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
+    )
+    with pytest.raises(PoisonedImageError, match="Image imgA cannot be read"):
+        inference_manager.handler(event, es_mode="private")
+
+    assert MockElasticsearchClient.inputs == []
+
+
+def test_handler_fails_on_an_image_larger_than_pillow_allows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    config = ImageInferenceConfig(aspect_ratio_in_process=True)
+    _seed_image_for_in_process_inference(tmp_path, monkeypatch, _jpeg(400, 200), config)
+
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
+    )
+    with pytest.raises(PoisonedImageError, match="Image imgA cannot be read"):
         inference_manager.handler(event, es_mode="private")
 
     assert MockElasticsearchClient.inputs == []

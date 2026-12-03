@@ -21,6 +21,22 @@ def test_from_env_defaults_to_every_inferrer_in_a_sidecar(
     )
 
 
+def test_from_env_reads_false_as_every_inferrer_in_a_sidecar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("IMAGE_ASPECT_RATIO_IN_PROCESS", "false")
+    monkeypatch.setenv("IMAGE_PALETTE_IN_PROCESS", "false")
+
+    config = ImageInferenceConfig.from_env()
+
+    assert config == ImageInferenceConfig()
+    assert config.sidecars == [
+        FEATURE_INFERRER,
+        PALETTE_INFERRER,
+        ASPECT_RATIO_INFERRER,
+    ]
+
+
 def test_from_env_reads_the_aspect_ratio_setting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

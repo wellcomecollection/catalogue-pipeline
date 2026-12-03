@@ -75,7 +75,7 @@ jobs:
         run: |
           docker run --rm unified_pipeline_task:${{ github.sha }} -c "
           import sqlite3, ssl, zoneinfo
-          import cryptography.hazmat.backends, lxml.etree, polars, pyarrow.parquet, pyiceberg.catalog.sql, pymysql
+          import cryptography.hazmat.backends, lxml.etree, PIL.Image, polars, pyarrow.parquet, pyiceberg.catalog.sql, pymysql
           zoneinfo.ZoneInfo('Europe/London')
           print('native dependencies load')"
 

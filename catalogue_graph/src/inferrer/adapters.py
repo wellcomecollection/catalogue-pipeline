@@ -90,8 +90,6 @@ FEATURE_INFERRER = Inferrer("feature", "/feature-vector/", parse_features)
 PALETTE_INFERRER = Inferrer("palette", "/palette/", parse_palette)
 ASPECT_RATIO_INFERRER = Inferrer("aspect_ratio", "/aspect-ratio/", parse_aspect_ratio)
 
-INFERRERS: list[Inferrer] = [FEATURE_INFERRER, PALETTE_INFERRER, ASPECT_RATIO_INFERRER]
-
 
 def _on_connection_backoff(backoff_details: Any) -> None:
     # Keeps a sidecar restart (usually an OOM kill) visible once retries hide it.

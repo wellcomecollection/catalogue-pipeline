@@ -21,7 +21,7 @@ INPUT_COLUMNS = (
     "location_type",
     "location_code",
     "material_type",
-    # Only the items service (platform#6654) knows about open requests, so it's never a field.
+    # Only the items API sets it (platform#6654); the transform can't see open requests.
     "open_request",
 )
 
@@ -56,10 +56,13 @@ class FolioItemData:
     location_code: str | None = None
     location_type: str | None = None
     material_type: str | None = None
+    open_request: bool = False
     display_note: str | None = None
 
     @classmethod
-    def from_item(cls, item: FolioEnrichedItem, location_type: str) -> "FolioItemData":
+    def from_item(
+        cls, item: FolioEnrichedItem, location_type: str, *, open_request: bool = False
+    ) -> "FolioItemData":
         """The rules' inputs for an item, given its resolved location type."""
         location = item.effective_location
         return cls(
@@ -73,6 +76,7 @@ class FolioItemData:
             location_code=location.code if location else None,
             location_type=location_type,
             material_type=item.material_type,
+            open_request=open_request,
             display_note=item.display_note,
         )
 
@@ -97,10 +101,16 @@ def notes() -> dict[str, str]:
         return {row["note"]: row["text"] for row in csv.DictReader(f)}
 
 
+def _cell_value(data: FolioItemData, column: str) -> str | None:
+    value = getattr(data, column)
+    # The table writes booleans as true and false.
+    return str(value).lower() if isinstance(value, bool) else value
+
+
 def _matches(rule: dict[str, str], data: FolioItemData) -> bool:
-    # A blank cell matches anything; a column with no field never matches a value.
+    # A blank cell matches anything.
     return all(
-        not rule[column] or getattr(data, column, None) in rule[column].split("|")
+        not rule[column] or _cell_value(data, column) in rule[column].split("|")
         for column in INPUT_COLUMNS
     )
 

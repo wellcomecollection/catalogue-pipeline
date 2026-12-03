@@ -3,10 +3,10 @@
 
 Runs as an ECS task launched by the image-inferrer state machine. Given a
 partition of image ids, it retrieves the `Image[Initial]` documents, downloads
-the IIIF thumbnail for each, calls the three inferrer sidecars over localhost,
+the IIIF thumbnail for each, calls the inferrer sidecars over localhost and
+computes the palette and aspect ratio itself where the pipeline date is set to,
 assembles `InferredData`, and bulk-writes `Image[Augmented]` documents to the
-`images-augmented` index. An image is only indexed if every inferrer responds
-(parity with the Scala "must receive all three responses" behaviour).
+`images-augmented` index. An image is only indexed if every inferrer gives a result.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 
 import structlog
 from elasticsearch import Elasticsearch
+from PIL import Image
 
 from inferrer.adapters import FEATURE_VECTOR_SIZE, call_inferrer
 from inferrer.aspect_ratio import aspect_ratio
@@ -60,8 +61,8 @@ from utils.timezone import convert_datetime_to_utc_iso
 
 logger = structlog.get_logger(__name__)
 
-# Number of images augmented concurrently; each image fans out to the three
-# inferrers, so this also drives how full the sidecars' internal batch queues get.
+# Number of images augmented concurrently. It also sets how full the sidecars'
+# internal batch queues get.
 IMAGE_PARALLELISM = int(os.environ.get("IMAGE_PARALLELISM", "10"))
 # Per-request timeout (seconds) for both image download and inferrer calls.
 REQUEST_TIMEOUT = float(os.environ.get("INFERRER_REQUEST_TIMEOUT_SECONDS", "30"))
@@ -70,7 +71,8 @@ INFERENCE_CONFIG = ImageInferenceConfig.from_env()
 
 
 class PoisonedImageError(Exception):
-    """Raised when inference would produce an incomplete (poisoned) augmented doc.
+    """Raised when an image cannot be read, or inference would produce an incomplete
+    (poisoned) augmented doc.
 
     We fail the task rather than indexing a document with empty features, an
     empty palette, or a missing aspect ratio / average colour.
@@ -142,8 +144,8 @@ def _infer_in_process(image_id: str, image_bytes: bytes) -> dict:
         if config.palette_in_process:
             result.update(palette(image_bytes))
     # Pillow raises OSError for a truncated image and a subclass for an unknown format.
-    except OSError as e:
-        raise PoisonedImageError(f"Image {image_id} cannot be opened") from e
+    except (OSError, Image.DecompressionBombError) as e:
+        raise PoisonedImageError(f"Image {image_id} cannot be read") from e
     return result
 
 
