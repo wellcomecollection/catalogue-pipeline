@@ -1,4 +1,4 @@
-# The EC2 task (Python inference_manager + the three inferrer sidecars) that the
+# The EC2 task (Python inference_manager and the inferrer sidecars it calls) that the
 # image-inferrer state machine launches via runTask.waitForTaskToken.
 
 data "aws_caller_identity" "current" {}
@@ -48,6 +48,20 @@ locals {
 
   inferrer_cpu            = floor(0.5 * (local.total_cpu - local.manager_cpu - local.aspect_ratio_cpu))
   feature_inferrer_memory = local.total_memory - local.manager_memory - local.aspect_ratio_memory - local.palette_inferrer_memory - local.log_router_memory
+
+  # A sidecar's CPU and memory go to the manager when the manager runs its inferrer.
+  in_process_sidecars = concat(
+    var.image_inference.aspect_ratio_in_process ? ["aspect_ratio_inferrer"] : [],
+    var.image_inference.palette_in_process ? ["palette_inferrer"] : [],
+  )
+  in_process_cpu = sum([
+    var.image_inference.aspect_ratio_in_process ? local.aspect_ratio_cpu : 0,
+    var.image_inference.palette_in_process ? local.inferrer_cpu : 0,
+  ])
+  in_process_memory = sum([
+    var.image_inference.aspect_ratio_in_process ? local.aspect_ratio_memory : 0,
+    var.image_inference.palette_in_process ? local.palette_inferrer_memory : 0,
+  ])
 }
 
 module "inference_manager_ecs_task" {
@@ -55,8 +69,8 @@ module "inference_manager_ecs_task" {
   task_name = local.inference_manager_container_name
 
   manager_image  = "${data.aws_ecr_repository.unified_pipeline_task.repository_url}:env.${var.pipeline_date}"
-  manager_cpu    = local.manager_cpu
-  manager_memory = local.manager_memory
+  manager_cpu    = local.manager_cpu + local.in_process_cpu
+  manager_memory = local.manager_memory + local.in_process_memory
 
   manager_env_vars = {
     FEATURE_INFERRER_HOST      = "localhost"
@@ -66,6 +80,9 @@ module "inference_manager_ecs_task" {
     ASPECT_RATIO_INFERRER_HOST = "localhost"
     ASPECT_RATIO_INFERRER_PORT = local.aspect_ratio_inferrer_port
     IMAGES_ROOT                = local.shared_storage_path
+
+    IMAGE_ASPECT_RATIO_IN_PROCESS = tostring(var.image_inference.aspect_ratio_in_process)
+    IMAGE_PALETTE_IN_PROCESS      = tostring(var.image_inference.palette_in_process)
   }
 
   manager_mount_points = [
@@ -82,7 +99,7 @@ module "inference_manager_ecs_task" {
     }
   ]
 
-  apps = {
+  apps = { for name, app in {
     feature_inferrer = {
       image           = local.feature_inferrer_image
       cpu             = local.inferrer_cpu
@@ -134,7 +151,7 @@ module "inference_manager_ecs_task" {
         timeout     = 5
       }
     }
-  }
+  } : name => app if !contains(local.in_process_sidecars, name) }
 }
 
 # Allow the task to report success/failure back to the state machine.

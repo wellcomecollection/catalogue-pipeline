@@ -1,10 +1,19 @@
 import json
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
-from inferrer.adapters import FEATURE_VECTOR_SIZE, INFERRERS
+from inferrer.adapters import (
+    ASPECT_RATIO_INFERRER,
+    FEATURE_INFERRER,
+    FEATURE_VECTOR_SIZE,
+    PALETTE_INFERRER,
+    Inferrer,
+)
+from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import ImageDownloadError, file_url, local_image_path
 from inferrer.models import InferenceManagerEvent
 from inferrer.steps import inference_manager
@@ -54,7 +63,7 @@ def _mock_inferrers(query_url: str, features: list[float] | None = None) -> None
         },
         "aspect_ratio": {"aspect_ratio": 1.2},
     }
-    for inferrer in INFERRERS:
+    for inferrer in (FEATURE_INFERRER, PALETTE_INFERRER, ASPECT_RATIO_INFERRER):
         MockRequest.mock_response(
             method="GET",
             url=f"{inferrer.base_url}{inferrer.path}",
@@ -137,6 +146,194 @@ def test_handler_indexes_augmented_image(
     assert indexed[0]["_index"] == f"images-augmented-{PIPELINE_DATE}"
     assert indexed[0]["_id"] == "imgA"
     assert "augmentedTime" in indexed[0]["_source"]["state"]
+
+
+def _jpeg(width: int, height: int) -> bytes:
+    buffer = BytesIO()
+    Image.new("RGB", (width, height)).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def _sidecar_url(inferrer: Inferrer) -> str:
+    return f"{inferrer.base_url}{inferrer.path}"
+
+
+def _mock_sidecars(query_url: str, config: ImageInferenceConfig) -> None:
+    responses: dict[str, dict] = {
+        "feature": {"features_b64": encode_floats([0.1] * FEATURE_VECTOR_SIZE)},
+        "palette": {
+            "palette_embedding": encode_floats([0.2, 0.3]),
+            "average_color_hex": "#abcdef",
+        },
+        "aspect_ratio": {"aspect_ratio": 1.2},
+    }
+    for inferrer in config.sidecars:
+        MockRequest.mock_response(
+            method="GET",
+            url=_sidecar_url(inferrer),
+            params={"query_url": query_url},
+            json_data=responses[inferrer.name],
+        )
+
+
+def _seed_image_for_in_process_inference(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    thumbnail: bytes,
+    config: ImageInferenceConfig,
+) -> None:
+    monkeypatch.setattr(inference_manager, "IMAGES_ROOT", str(tmp_path))
+    monkeypatch.setattr(inference_manager, "INFERENCE_CONFIG", config)
+    mock_es_secrets("inferrer", PIPELINE_DATE)
+
+    image = make_initial_image("imgA", INFO_JSON_URL)
+    MockElasticsearchClient.index(
+        index=f"images-initial-{PIPELINE_DATE}",
+        id="imgA",
+        document=initial_image_doc("imgA", INFO_JSON_URL),
+    )
+    MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=thumbnail)
+    _mock_sidecars(file_url(local_image_path(image, str(tmp_path))), config)
+
+
+def test_handler_computes_the_aspect_ratio_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_image_for_in_process_inference(
+        tmp_path,
+        monkeypatch,
+        _jpeg(400, 200),
+        ImageInferenceConfig(aspect_ratio_in_process=True),
+    )
+
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
+    )
+    inference_manager.handler(event, es_mode="private")
+
+    indexed = MockElasticsearchClient.inputs
+    assert len(indexed) == 1
+    assert indexed[0]["_source"]["state"]["inferredData"]["aspectRatio"] == 2.0
+
+
+def test_handler_computes_the_palette_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_image_for_in_process_inference(
+        tmp_path,
+        monkeypatch,
+        _jpeg(400, 200),
+        ImageInferenceConfig(palette_in_process=True),
+    )
+
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
+    )
+    inference_manager.handler(event, es_mode="private")
+
+    indexed = MockElasticsearchClient.inputs
+    assert len(indexed) == 1
+    inferred = indexed[0]["_source"]["state"]["inferredData"]
+    assert len(inferred["paletteEmbedding"]) == 1000
+    assert inferred["averageColorHex"] == "#000000"
+    assert inferred["aspectRatio"] == 1.2
+
+
+def test_handler_calls_only_the_feature_sidecar_when_the_rest_is_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_image_for_in_process_inference(
+        tmp_path,
+        monkeypatch,
+        _jpeg(400, 200),
+        ImageInferenceConfig(aspect_ratio_in_process=True, palette_in_process=True),
+    )
+
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
+    )
+    inference_manager.handler(event, es_mode="private")
+
+    indexed = MockElasticsearchClient.inputs
+    assert len(indexed) == 1
+    inferred = indexed[0]["_source"]["state"]["inferredData"]
+    assert len(inferred["paletteEmbedding"]) == 1000
+    assert inferred["averageColorHex"] == "#000000"
+    assert inferred["aspectRatio"] == 2.0
+    called_urls = [call["url"] for call in MockRequest.calls]
+    assert called_urls == [THUMBNAIL_URL, _sidecar_url(FEATURE_INFERRER)]
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        ImageInferenceConfig(aspect_ratio_in_process=True),
+        ImageInferenceConfig(palette_in_process=True),
+        ImageInferenceConfig(aspect_ratio_in_process=True, palette_in_process=True),
+    ],
+)
+def test_handler_fails_on_an_image_that_cannot_be_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: ImageInferenceConfig
+) -> None:
+    _seed_image_for_in_process_inference(tmp_path, monkeypatch, b"not an image", config)
+
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
+    )
+    with pytest.raises(PoisonedImageError, match="Image imgA cannot be read"):
+        inference_manager.handler(event, es_mode="private")
+
+    assert MockElasticsearchClient.inputs == []
+
+
+def test_handler_fails_on_a_truncated_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    truncated = _jpeg(400, 200)[:400]
+    config = ImageInferenceConfig(palette_in_process=True)
+    _seed_image_for_in_process_inference(tmp_path, monkeypatch, truncated, config)
+
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
+    )
+    with pytest.raises(PoisonedImageError, match="Image imgA cannot be read"):
+        inference_manager.handler(event, es_mode="private")
+
+    assert MockElasticsearchClient.inputs == []
+
+
+def test_handler_fails_on_an_image_truncated_after_its_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    buffer = BytesIO()
+    Image.effect_noise((400, 200), 64).convert("RGB").save(buffer, format="JPEG")
+    truncated = buffer.getvalue()[: len(buffer.getvalue()) // 2]
+    config = ImageInferenceConfig(aspect_ratio_in_process=True, palette_in_process=True)
+    _seed_image_for_in_process_inference(tmp_path, monkeypatch, truncated, config)
+
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
+    )
+    with pytest.raises(PoisonedImageError, match="Image imgA cannot be read"):
+        inference_manager.handler(event, es_mode="private")
+
+    assert MockElasticsearchClient.inputs == []
+
+
+def test_handler_fails_on_an_image_larger_than_pillow_allows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    config = ImageInferenceConfig(aspect_ratio_in_process=True)
+    _seed_image_for_in_process_inference(tmp_path, monkeypatch, _jpeg(400, 200), config)
+
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
+    )
+    with pytest.raises(PoisonedImageError, match="Image imgA cannot be read"):
+        inference_manager.handler(event, es_mode="private")
+
+    assert MockElasticsearchClient.inputs == []
 
 
 def test_handler_fails_and_indexes_nothing_on_poison(

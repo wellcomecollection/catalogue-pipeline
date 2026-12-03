@@ -1,5 +1,5 @@
 # An EC2, multi-container task definition for image inference: the Python
-# inference_manager plus the three inferrer sidecars, sharing a scratch volume.
+# inference_manager plus its inferrer sidecars, sharing a scratch volume.
 # Modelled on ../ecs_task (Fargate, single container) but for the EC2 capacity
 # provider and multiple containers. Launched by the image-inferrer state machine
 # via ecs:runTask.waitForTaskToken; the manager command is set by the state

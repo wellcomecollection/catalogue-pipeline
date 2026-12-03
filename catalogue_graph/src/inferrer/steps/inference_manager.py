@@ -3,10 +3,10 @@
 
 Runs as an ECS task launched by the image-inferrer state machine. Given a
 partition of image ids, it retrieves the `Image[Initial]` documents, downloads
-the IIIF thumbnail for each, calls the three inferrer sidecars over localhost,
+the IIIF thumbnail for each, calls the inferrer sidecars over localhost and
+computes the palette and aspect ratio itself where the pipeline date is set to,
 assembles `InferredData`, and bulk-writes `Image[Augmented]` documents to the
-`images-augmented` index. An image is only indexed if every inferrer responds
-(parity with the Scala "must receive all three responses" behaviour).
+`images-augmented` index. An image is only indexed if every inferrer gives a result.
 """
 
 from __future__ import annotations
@@ -19,20 +19,25 @@ from datetime import UTC, datetime
 
 import structlog
 from elasticsearch import Elasticsearch
+from PIL import Image
 
-from inferrer.adapters import FEATURE_VECTOR_SIZE, INFERRERS, call_inferrer
+from inferrer.adapters import FEATURE_VECTOR_SIZE, call_inferrer
+from inferrer.aspect_ratio import aspect_ratio
+from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import (
     ImageDownloadError,
     _TransientImageDownloadError,
     delete_image,
     download_image,
     file_url,
+    save_image,
 )
 from inferrer.models import (
     InferenceManagerEvent,
     InferenceManagerResult,
     InitialImage,
 )
+from inferrer.palette import palette
 from inferrer.reporting import InferenceReport
 from ingestor.models.augmented.image import (
     AugmentedImage,
@@ -56,16 +61,18 @@ from utils.timezone import convert_datetime_to_utc_iso
 
 logger = structlog.get_logger(__name__)
 
-# Number of images augmented concurrently; each image fans out to the three
-# inferrers, so this also drives how full the sidecars' internal batch queues get.
+# Number of images augmented concurrently. It also sets how full the sidecars'
+# internal batch queues get.
 IMAGE_PARALLELISM = int(os.environ.get("IMAGE_PARALLELISM", "10"))
 # Per-request timeout (seconds) for both image download and inferrer calls.
 REQUEST_TIMEOUT = float(os.environ.get("INFERRER_REQUEST_TIMEOUT_SECONDS", "30"))
 IMAGES_ROOT = os.environ.get("IMAGES_ROOT", "/data")
+INFERENCE_CONFIG = ImageInferenceConfig.from_env()
 
 
 class PoisonedImageError(Exception):
-    """Raised when inference would produce an incomplete (poisoned) augmented doc.
+    """Raised when an image cannot be read, or inference would produce an incomplete
+    (poisoned) augmented doc.
 
     We fail the task rather than indexing a document with empty features, an
     empty palette, or a missing aspect ratio / average colour.
@@ -127,22 +134,40 @@ def _build_augmented(image: InitialImage, inferred: InferredData) -> AugmentedIm
     )
 
 
+def _infer_in_process(image_id: str, image_bytes: bytes) -> dict:
+    """Compute the data of the inferrers the manager runs itself from the downloaded image."""
+    config = INFERENCE_CONFIG
+    result: dict = {}
+    try:
+        if config.aspect_ratio_in_process:
+            result["aspect_ratio"] = aspect_ratio(image_bytes)
+        if config.palette_in_process:
+            result.update(palette(image_bytes))
+    # Pillow raises OSError for a truncated image and a subclass for an unknown format.
+    except (OSError, Image.DecompressionBombError) as e:
+        raise PoisonedImageError(f"Image {image_id} cannot be read") from e
+    return result
+
+
 def augment_image(image: InitialImage) -> AugmentedImage:
     """Download, infer, and assemble an augmented image.
 
     Raises if the image cannot be downloaded, any inferrer fails to respond, or
     the result would be a poisoned doc. The downloaded file is always cleaned up.
     """
-    path = download_image(image, IMAGES_ROOT, REQUEST_TIMEOUT)
+    image_bytes = download_image(image, REQUEST_TIMEOUT)
+    path = save_image(image, image_bytes, IMAGES_ROOT)
     try:
         partial: dict = {"features": [], "palette_embedding": []}
         url = file_url(path)
-        with ThreadPoolExecutor(max_workers=len(INFERRERS)) as pool:
+        sidecars = INFERENCE_CONFIG.sidecars
+        with ThreadPoolExecutor(max_workers=len(sidecars)) as pool:
             for result in pool.map(
                 lambda inf: call_inferrer(inf, url, REQUEST_TIMEOUT),
-                INFERRERS,
+                sidecars,
             ):
                 partial.update(result)
+        partial.update(_infer_in_process(image.state.id(), image_bytes))
         inferred = InferredData(**partial)
         validate_inferred(image.state.id(), inferred)
         return _build_augmented(image, inferred)

@@ -104,19 +104,22 @@ def _fetch_image(url: str, timeout: float) -> requests.Response:
     raise ImageDownloadError(message)
 
 
-def download_image(image: InitialImage, root: str, timeout: float) -> Path:
+def download_image(image: InitialImage, timeout: float) -> bytes:
+    """The thumbnail bytes of the image."""
     url = get_thumbnail_url(image)
     if url is None:
         raise ImageDownloadError(
             f"Could not extract an image URL from locations on image "
             f"{image.state.source_identifier}"
         )
+    return _fetch_image(url, timeout).content
 
-    response = _fetch_image(url, timeout)
 
+def save_image(image: InitialImage, content: bytes, root: str) -> Path:
+    """Write the thumbnail to a per-image directory under root."""
     path = local_image_path(image, root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(response.content)
+    path.write_bytes(content)
     return path
 
 
