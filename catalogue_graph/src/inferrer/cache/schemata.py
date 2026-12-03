@@ -25,7 +25,7 @@ FEATURES_VERSION_COLUMN = "model_identity"
 IMAGE_PROPERTIES_VERSION_COLUMN = "palette_encoder_version"
 
 # The latest row of an image within one version has the highest of these.
-CACHE_LATEST_ROW_ORDER = ("written_at",)
+CACHE_LATEST_ROW_ORDER = ("inferred_at", "written_at")
 
 # One row per inferred feature vector. The vector length depends on the model.
 FEATURES_ICEBERG_SCHEMA = Schema(
@@ -37,7 +37,7 @@ FEATURES_ICEBERG_SCHEMA = Schema(
         field_id=3,
         name="features",
         field_type=ListType(
-            element_id=7, element_type=FloatType(), element_required=True
+            element_id=8, element_type=FloatType(), element_required=True
         ),
         required=True,
     ),
@@ -48,7 +48,10 @@ FEATURES_ICEBERG_SCHEMA = Schema(
         field_id=5, name="thumbnail_sha256", field_type=StringType(), required=True
     ),
     NestedField(
-        field_id=6, name="written_at", field_type=TimestamptzType(), required=True
+        field_id=6, name="inferred_at", field_type=TimestamptzType(), required=True
+    ),
+    NestedField(
+        field_id=7, name="written_at", field_type=TimestamptzType(), required=True
     ),
 )
 
@@ -65,7 +68,7 @@ IMAGE_PROPERTIES_ICEBERG_SCHEMA = Schema(
         field_id=3,
         name="palette_embedding",
         field_type=ListType(
-            element_id=9, element_type=FloatType(), element_required=True
+            element_id=10, element_type=FloatType(), element_required=True
         ),
         required=True,
     ),
@@ -82,7 +85,10 @@ IMAGE_PROPERTIES_ICEBERG_SCHEMA = Schema(
         field_id=7, name="thumbnail_sha256", field_type=StringType(), required=True
     ),
     NestedField(
-        field_id=8, name="written_at", field_type=TimestamptzType(), required=True
+        field_id=8, name="inferred_at", field_type=TimestamptzType(), required=True
+    ),
+    NestedField(
+        field_id=9, name="written_at", field_type=TimestamptzType(), required=True
     ),
 )
 
@@ -129,6 +135,7 @@ def features_row(document: Document, written_at: datetime, model_identity: str) 
         "features": image.state.inferred_data.features,
         "thumbnail_url": get_thumbnail_url(image),
         "thumbnail_sha256": image.state.thumbnail_sha256,
+        "inferred_at": image.state.inferred_time,
         "written_at": written_at,
     }
 
@@ -147,5 +154,6 @@ def image_properties_row(
         "aspect_ratio": inferred_data.aspect_ratio,
         "thumbnail_url": get_thumbnail_url(image),
         "thumbnail_sha256": image.state.thumbnail_sha256,
+        "inferred_at": image.state.inferred_time,
         "written_at": written_at,
     }

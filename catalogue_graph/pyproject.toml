@@ -39,6 +39,7 @@ dependencies = [
     "httpx>=0.28",
     "tzdata>=2025.2",
     "pillow>=13.0.0",
+    "folio-inventory",
 ]
 
 [tool.uv]
@@ -46,6 +47,8 @@ package = true
 
 [tool.uv.sources]
 oai-pmh-client = { git = "https://github.com/wellcomecollection/oai-pmh.git", tag = "v1.1.0" }
+# Shared with the items API, which pins it by commit (platform#6654).
+folio-inventory = { path = "packages/folio_inventory", editable = true }
 
 
 [dependency-groups]
@@ -72,7 +75,7 @@ dev = [
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "infra/lambda_extensions"]
-testpaths = ["tests", "integration", "infra/lambda_extensions/tests"]
+testpaths = ["tests", "integration", "infra/lambda_extensions/tests", "packages/folio_inventory/tests"]
 addopts = "--cov src --cov-report term --cov-report xml:coverage.xml -m 'not integration'"
 filterwarnings = "ignore::DeprecationWarning"
 markers = [

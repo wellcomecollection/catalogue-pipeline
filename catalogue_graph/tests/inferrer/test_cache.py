@@ -11,6 +11,7 @@ from uuid import uuid1
 import polars as pl
 import pyarrow as pa
 import pytest
+from pydantic import ValidationError
 from pyiceberg.io.pyarrow import schema_to_pyarrow
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.table import Table as IcebergTable
@@ -84,6 +85,7 @@ def _document(
     inferred_data: InferredData,
     location_url: str | None = None,
     thumbnail_sha256: str | None = None,
+    inferred_time: datetime = WRITTEN,
 ) -> Document:
     """An augmented image as the inference manager writes it to the index."""
     initial = make_initial_image(
@@ -95,6 +97,7 @@ def _document(
             source_identifier=initial.state.source_identifier,
             inferred_data=inferred_data,
             thumbnail_sha256=thumbnail_sha256 or f"sha-{image_id}",
+            inferred_time=inferred_time,
         ),
         source=initial.source,
         locations=initial.locations,
@@ -122,16 +125,20 @@ def _features_row(
     minutes: int = 0,
     location_url: str | None = None,
 ) -> dict:
-    """A features row of an image, written `minutes` after the first write."""
-    document = _document(image_id, _inferred(value, size), location_url)
-    return features_row(document, WRITTEN + timedelta(minutes=minutes), model_identity)
+    """A features row of an image, inferred and written `minutes` after the first."""
+    later = WRITTEN + timedelta(minutes=minutes)
+    document = _document(
+        image_id, _inferred(value, size), location_url, inferred_time=later
+    )
+    return features_row(document, later, model_identity)
 
 
 def _image_properties_row(
     image_id: str, version: str = PALETTE_V1, value: float = 0.5, minutes: int = 0
 ) -> dict:
-    document = _document(image_id, _inferred(value))
-    return image_properties_row(document, WRITTEN + timedelta(minutes=minutes), version)
+    later = WRITTEN + timedelta(minutes=minutes)
+    document = _document(image_id, _inferred(value), inferred_time=later)
+    return image_properties_row(document, later, version)
 
 
 def _append_rows(table: IcebergTable, *rows: dict) -> None:
@@ -223,6 +230,7 @@ class TestRows:
             "features": [0.5, -0.25, 1.0],
             "thumbnail_url": thumbnail_url,
             "thumbnail_sha256": "sha-1",
+            "inferred_at": WRITTEN,
         }
         assert features.schema["features"] == pl.List(pl.Float32)
         properties = CacheReader(
@@ -238,6 +246,7 @@ class TestRows:
             "aspect_ratio": 1.3333333333333333,
             "thumbnail_url": thumbnail_url,
             "thumbnail_sha256": "sha-1",
+            "inferred_at": WRITTEN,
         }
 
     @pytest.mark.parametrize(
@@ -274,6 +283,25 @@ class TestRows:
 
         assert features_table.current_snapshot() is None
 
+    def test_document_without_an_inferred_time_is_not_written(
+        self, features_table: IcebergTable
+    ) -> None:
+        document = _document("img00001", _inferred())
+        del document.body["state"]["inferredTime"]
+        sink = IcebergSink(features_table, partial(features_row, model_identity=VGG16))
+
+        with pytest.raises(pa.ArrowInvalid, match="non-nullable"):
+            sink.write([document])
+
+        assert features_table.current_snapshot() is None
+
+    def test_an_inferred_time_without_a_timezone_is_rejected(self) -> None:
+        document = _document("img00001", _inferred())
+        document.body["state"]["inferredTime"] = "2026-12-01T12:00:00"
+
+        with pytest.raises(ValidationError, match="timezone"):
+            features_row(document, WRITTEN, VGG16)
+
 
 class TestReader:
     def test_empty_table_reads_as_no_rows(self, features_table: IcebergTable) -> None:
@@ -309,6 +337,45 @@ class TestReader:
         assert rows["img00001"]["features"] == [0.25] * 8
         assert rows["img00002"]["features"] == [0.5] * 8
         assert bucket["img00001"]["features"] == [0.25] * 8
+
+    def test_newer_inference_wins_over_an_older_one_written_later(
+        self, features_table: IcebergTable
+    ) -> None:
+        fresh = _document(
+            "img00001", _inferred(0.25), inferred_time=WRITTEN + timedelta(minutes=5)
+        )
+        leftover = _document("img00001", _inferred(0.75), inferred_time=WRITTEN)
+        _append_rows(
+            features_table,
+            features_row(fresh, WRITTEN, VGG16),
+            features_row(leftover, WRITTEN + timedelta(minutes=10), VGG16),
+        )
+
+        [row] = (
+            CacheReader(features_table, FEATURES_VERSION_COLUMN, VGG16)
+            .read_rows(["img00001"])
+            .to_dicts()
+        )
+
+        assert row["features"] == [0.25] * 8
+
+    def test_newer_inference_wins_within_one_append(
+        self, features_table: IcebergTable
+    ) -> None:
+        leftover = _document("img00001", _inferred(0.75), inferred_time=WRITTEN)
+        fresh = _document(
+            "img00001", _inferred(0.25), inferred_time=WRITTEN + timedelta(minutes=5)
+        )
+        sink = IcebergSink(features_table, partial(features_row, model_identity=VGG16))
+
+        sink.write([leftover, fresh])
+
+        [row] = (
+            CacheReader(features_table, FEATURES_VERSION_COLUMN, VGG16)
+            .read_rows(["img00001"])
+            .to_dicts()
+        )
+        assert row["features"] == [0.25] * 8
 
     def test_model_identities_are_read_separately(
         self, features_table: IcebergTable
