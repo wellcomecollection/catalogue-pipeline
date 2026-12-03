@@ -28,11 +28,12 @@ from core.find_work import (
     write_partitions_to_s3,
 )
 from core.work_source import WorkSource
-from inferrer.cache.lookup import find_cache_hits, open_cache_readers
+from inferrer.cache.inference_cache import InferenceCache
 from inferrer.cache.schemata import id_bucket
 from inferrer.config import ImageInferenceConfig
 from inferrer.models import (
     DEFAULT_PARTITION_SIZE,
+    CacheSnapshotIds,
     CopyFromCacheEvent,
     FindWorkEvent,
     FindWorkRefsResult,
@@ -52,10 +53,7 @@ logger = structlog.get_logger(__name__)
 
 
 def _copy_partitions(
-    event: FindWorkEvent,
-    hits: set[str],
-    features_snapshot_id: int,
-    image_properties_snapshot_id: int,
+    event: FindWorkEvent, hits: set[str], cache_snapshot_ids: CacheSnapshotIds
 ) -> list[CopyFromCacheEvent]:
     """Copy events for the cached images, each holding ids of one id bucket."""
     ids_by_bucket: dict[int, list[str]] = defaultdict(list)
@@ -71,8 +69,7 @@ def _copy_partitions(
                     pipeline_date=event.pipeline_date,
                     index_dates=event.index_dates,
                     graph_date=event.graph_date,
-                    features_snapshot_id=features_snapshot_id,
-                    image_properties_snapshot_id=image_properties_snapshot_id,
+                    cache_snapshot_ids=cache_snapshot_ids,
                 )
             )
     return partitions
@@ -87,22 +84,15 @@ def _split_by_cache(
     """The ids of the images to infer, and copy events for the cached ones."""
     hits: set[str] = set()
     copy_partitions: list[CopyFromCacheEvent] = []
-    readers = None
+    # An empty window does not read the cache.
     if thumbnail_urls:
-        readers = open_cache_readers(inference_config, use_rest_api_table)
-    if readers is not None:
-        hits = find_cache_hits(thumbnail_urls, readers)
-    if readers is not None and hits:
-        features_snapshot_id = readers.features.snapshot_reader.snapshot_id
-        image_properties_snapshot_id = (
-            readers.image_properties.snapshot_reader.snapshot_id
-        )
-        # A table with a matching row has a snapshot.
-        assert features_snapshot_id is not None
-        assert image_properties_snapshot_id is not None
-        copy_partitions = _copy_partitions(
-            event, hits, features_snapshot_id, image_properties_snapshot_id
-        )
+        cache = InferenceCache.open(inference_config, use_rest_api_table)
+        hits = cache.hits(thumbnail_urls)
+        if hits:
+            snapshot_ids = cache.snapshot_ids
+            # A table with a matching row has a snapshot.
+            assert snapshot_ids is not None
+            copy_partitions = _copy_partitions(event, hits, snapshot_ids)
 
     misses = [image_id for image_id in thumbnail_urls if image_id not in hits]
     logger.info(

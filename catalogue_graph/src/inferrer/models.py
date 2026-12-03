@@ -47,12 +47,18 @@ class InferenceManagerEvent(BasePipelineEvent):
     """
 
 
+class CacheSnapshotIds(BaseModel):
+    """A snapshot of each inference cache table."""
+
+    features: int
+    image_properties: int
+
+
 class CopyFromCacheEvent(BasePipelineEvent):
     """Input for a single copy task: ids of images in one id bucket of the inference
-    cache, and the snapshot of each cache table that holds their rows."""
+    cache, and the snapshots that hold their rows."""
 
-    features_snapshot_id: int
-    image_properties_snapshot_id: int
+    cache_snapshot_ids: CacheSnapshotIds
 
 
 class FindWorkEvent(BaseFindWorkEvent):
