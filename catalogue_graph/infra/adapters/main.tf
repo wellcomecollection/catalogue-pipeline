@@ -32,8 +32,8 @@ module "axiell" {
 }
 
 # The Axiell UAT adapter is added to connect UAT data to the FOLIO test
-# instance without touching live data (wellcomecollection/platform#6920). The schedule stays off until the
-# UAT OAI-PMH endpoint and token are in SSM (ssm_parameters.tf). Reconciliation
+# instance without touching live data (wellcomecollection/platform#6920). The schedule was turned on once the
+# UAT tables were reloaded from a full snapshot and the harvest cursor caught up. Reconciliation
 # is on because the FOLIO sync reads its deletion facts and reconciler tables on
 # every incremental run, and fails if they are missing.
 module "axiell_uat" {
@@ -42,7 +42,7 @@ module "axiell_uat" {
   steps_namespace       = "oai_pmh"
   s3_bucket_name        = "wellcomecollection-platform-axiell-uat-adapter"
   schedule_expression   = "rate(15 minutes)"
-  schedule_enabled      = false
+  schedule_enabled      = true
   repository_url        = data.aws_ecr_repository.unified_pipeline_lambda.repository_url
   event_bus_name        = aws_cloudwatch_event_bus.event_bus.name
   ecs_cluster_arn       = aws_ecs_cluster.adapters.arn
