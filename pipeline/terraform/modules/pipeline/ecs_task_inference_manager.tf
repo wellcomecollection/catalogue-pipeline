@@ -1,4 +1,4 @@
-# The EC2 task (Python inference_manager + the three inferrer sidecars) that the
+# The EC2 task (Python inference_manager and the inferrer sidecars it calls) that the
 # image-inferrer state machine launches via runTask.waitForTaskToken.
 
 data "aws_caller_identity" "current" {}

@@ -116,7 +116,7 @@ def download_image(image: InitialImage, timeout: float) -> bytes:
 
 
 def save_image(image: InitialImage, content: bytes, root: str) -> Path:
-    """Write the thumbnail to a per-image directory under root, for the sidecars to read."""
+    """Write the thumbnail to a per-image directory under root."""
     path = local_image_path(image, root)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)

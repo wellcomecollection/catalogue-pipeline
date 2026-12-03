@@ -8,9 +8,9 @@ from _pytest.monkeypatch import MonkeyPatch
 
 from inferrer import adapters
 from inferrer.adapters import (
+    ASPECT_RATIO_INFERRER,
+    FEATURE_INFERRER,
     FEATURE_VECTOR_SIZE,
-    INFERRERS,
-    Inferrer,
     InferrerError,
     call_inferrer,
     decode_base64_floats,
@@ -20,10 +20,6 @@ from inferrer.adapters import (
 )
 from tests.inferrer.factories import encode_floats
 from tests.mocks import MockRequest, MockResponse
-
-
-def _inferrer(name: str) -> Inferrer:
-    return next(i for i in INFERRERS if i.name == name)
 
 
 def test_decode_base64_floats_is_little_endian() -> None:
@@ -60,7 +56,7 @@ def test_parse_aspect_ratio_present_and_absent() -> None:
 
 
 def test_call_inferrer_success() -> None:
-    inferrer = _inferrer("aspect_ratio")
+    inferrer = ASPECT_RATIO_INFERRER
     MockRequest.mock_response(
         method="GET",
         url=f"{inferrer.base_url}{inferrer.path}",
@@ -72,7 +68,7 @@ def test_call_inferrer_success() -> None:
 
 
 def test_call_inferrer_non_200_raises() -> None:
-    inferrer = _inferrer("feature")
+    inferrer = FEATURE_INFERRER
     MockRequest.mock_response(
         method="GET",
         url=f"{inferrer.base_url}{inferrer.path}",
@@ -112,7 +108,7 @@ def test_call_inferrer_retries_dropped_connection(monkeypatch: MonkeyPatch) -> N
             MockResponse(200, json_data={"aspect_ratio": 2.0}),
         ],
     )
-    result = call_inferrer(_inferrer("aspect_ratio"), "file:///data/x/default.jpg", 5)
+    result = call_inferrer(ASPECT_RATIO_INFERRER, "file:///data/x/default.jpg", 5)
     assert result["aspect_ratio"] == 2.0
     assert state["calls"] == 2
 
@@ -128,5 +124,5 @@ def test_call_inferrer_gives_up_on_persistent_connection_errors(
         no_sleep=False,
     )
     with pytest.raises(requests.exceptions.ConnectionError):
-        call_inferrer(_inferrer("feature"), "file:///data/x/default.jpg", 5)
+        call_inferrer(FEATURE_INFERRER, "file:///data/x/default.jpg", 5)
     assert state["calls"] > 1
