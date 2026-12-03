@@ -55,9 +55,6 @@ class CacheSnapshotIds(BaseModel):
 
 
 class CopyFromCacheEvent(BasePipelineEvent):
-    """Input for a single copy task: ids of images in one id bucket of the inference
-    cache, and the snapshots that hold their rows."""
-
     cache_snapshot_ids: CacheSnapshotIds
 
 
