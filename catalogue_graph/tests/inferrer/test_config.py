@@ -89,3 +89,15 @@ def test_from_env_requires_both_versions(
 
     with pytest.raises(ValidationError):
         ImageInferenceConfig.from_env()
+
+
+def test_from_env_defaults_to_no_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("IMAGE_USE_CACHE", raising=False)
+
+    assert ImageInferenceConfig.from_env().use_cache is False
+
+
+def test_from_env_reads_the_cache_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IMAGE_USE_CACHE", "true")
+
+    assert ImageInferenceConfig.from_env().use_cache is True

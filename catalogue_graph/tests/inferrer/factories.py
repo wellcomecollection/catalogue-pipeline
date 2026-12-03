@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import base64
 import struct
+from datetime import UTC, datetime, timedelta
+
+import pyarrow as pa
+from pyiceberg.io.pyarrow import schema_to_pyarrow
+from pyiceberg.table import Table as IcebergTable
 
 from inferrer.config import ImageInferenceConfig
 from inferrer.models import InitialImage
 
 VGG16 = "vgg16"
 PALETTE_V1 = "palette-v1"
+WRITTEN = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
 
 def encode_floats(floats: list[float]) -> str:
@@ -72,3 +78,55 @@ def inference_config(
         model_identity=VGG16,
         palette_encoder_version=PALETTE_V1,
     )
+
+
+def info_json_url(image_id: str) -> str:
+    return f"https://iiif.test/image/{image_id}/info.json"
+
+
+def thumbnail_url(image_id: str) -> str:
+    """The thumbnail URL of an image whose location is `info_json_url`."""
+    return f"https://iiif.test/image/{image_id}/full/!400,400/0/default.jpg"
+
+
+def features_cache_row(
+    image_id: str,
+    url: str | None = None,
+    model_identity: str = VGG16,
+    minutes: int = 0,
+) -> dict:
+    """A features table row, inferred and written `minutes` after the first."""
+    return {
+        "id": image_id,
+        "model_identity": model_identity,
+        "features": [0.5] * 8,
+        "thumbnail_url": url or thumbnail_url(image_id),
+        "thumbnail_sha256": f"sha-{image_id}",
+        "inferred_at": WRITTEN + timedelta(minutes=minutes),
+        "written_at": WRITTEN + timedelta(minutes=minutes),
+    }
+
+
+def image_properties_cache_row(
+    image_id: str,
+    url: str | None = None,
+    palette_encoder_version: str = PALETTE_V1,
+    minutes: int = 0,
+) -> dict:
+    """An image properties table row, inferred and written `minutes` after the first."""
+    return {
+        "id": image_id,
+        "palette_encoder_version": palette_encoder_version,
+        "palette_embedding": [0.5, 0.25],
+        "average_color_hex": "#aabbcc",
+        "aspect_ratio": 1.5,
+        "thumbnail_url": url or thumbnail_url(image_id),
+        "thumbnail_sha256": f"sha-{image_id}",
+        "inferred_at": WRITTEN + timedelta(minutes=minutes),
+        "written_at": WRITTEN + timedelta(minutes=minutes),
+    }
+
+
+def append_cache_rows(table: IcebergTable, *rows: dict) -> None:
+    schema = schema_to_pyarrow(table.schema())
+    table.append(pa.Table.from_pylist(list(rows), schema=schema))

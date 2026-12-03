@@ -65,6 +65,7 @@ module "image_inferrer" {
         GRAPH_DATE           = var.graph_date
         INDEX_DATE_INITIAL   = var.index_dates.initial
         INDEX_DATE_AUGMENTED = var.index_dates.augmented
+        S3_TABLES_BUCKET     = local.infra_critical.catalogue_pipeline_table_bucket_name
       },
       local.image_inference_env_vars,
     )
