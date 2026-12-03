@@ -16,19 +16,17 @@ from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.table import Table as IcebergTable
 from pyiceberg.transforms import BucketTransform, IdentityTransform
 
-from adapters.utils.iceberg import LocalIcebergTableConfig
+from adapters.utils.iceberg import LocalIcebergTableConfig, get_local_table
 from core.document import Document
 from core.sinks import IcebergSink
-from inferrer.cache.iceberg import (
-    FEATURES_LOCAL_ICEBERG_CONFIG,
-    IMAGE_PROPERTIES_LOCAL_ICEBERG_CONFIG,
-    get_iceberg_table,
-)
-from inferrer.cache.reader import features_reader, image_properties_reader
+from inferrer.cache.iceberg import FEATURES_TABLE, IMAGE_PROPERTIES_TABLE
+from inferrer.cache.reader import CacheReader
 from inferrer.cache.schemata import (
     FEATURES_ICEBERG_SCHEMA,
+    FEATURES_VERSION_COLUMN,
     ID_BUCKET_COUNT,
     IMAGE_PROPERTIES_ICEBERG_SCHEMA,
+    IMAGE_PROPERTIES_VERSION_COLUMN,
     features_row,
     id_bucket,
     image_properties_row,
@@ -59,12 +57,12 @@ def _test_config(config: LocalIcebergTableConfig) -> LocalIcebergTableConfig:
 
 @pytest.fixture
 def features_config() -> LocalIcebergTableConfig:
-    return _test_config(FEATURES_LOCAL_ICEBERG_CONFIG)
+    return _test_config(FEATURES_TABLE.local)
 
 
 @pytest.fixture
 def features_table(features_config: LocalIcebergTableConfig) -> Generator[IcebergTable]:
-    table = get_iceberg_table(features_config, create_if_not_exists=True)
+    table = get_local_table(features_config, create_if_not_exists=True)
     try:
         yield table
     finally:
@@ -73,8 +71,8 @@ def features_table(features_config: LocalIcebergTableConfig) -> Generator[Iceber
 
 @pytest.fixture
 def image_properties_table() -> Generator[IcebergTable]:
-    config = _test_config(IMAGE_PROPERTIES_LOCAL_ICEBERG_CONFIG)
-    table = get_iceberg_table(config, create_if_not_exists=True)
+    config = _test_config(IMAGE_PROPERTIES_TABLE.local)
+    table = get_local_table(config, create_if_not_exists=True)
     try:
         yield table
     finally:
@@ -184,7 +182,7 @@ class TestTables:
     ) -> None:
         _append_rows(features_table, _features_row("img00001"))
 
-        table = get_iceberg_table(features_config, create_if_not_exists=True)
+        table = get_local_table(features_config, create_if_not_exists=True)
 
         assert table.name() == features_table.name()
         assert table.scan().to_arrow().num_rows == 1
@@ -214,7 +212,9 @@ class TestRows:
             partial(image_properties_row, palette_encoder_version=PALETTE_V1),
         ).write([document])
 
-        features = features_reader(features_table, VGG16).read_rows(["img00001"])
+        features = CacheReader(
+            features_table, FEATURES_VERSION_COLUMN, VGG16
+        ).read_rows(["img00001"])
         [features_read] = features.to_dicts()
         assert features_read.pop("written_at") >= before
         assert features_read == {
@@ -225,7 +225,9 @@ class TestRows:
             "thumbnail_sha256": "sha-1",
         }
         assert features.schema["features"] == pl.List(pl.Float32)
-        properties = image_properties_reader(image_properties_table, PALETTE_V1)
+        properties = CacheReader(
+            image_properties_table, IMAGE_PROPERTIES_VERSION_COLUMN, PALETTE_V1
+        )
         [properties_read] = properties.read_rows(["img00001"]).to_dicts()
         assert properties_read.pop("written_at") >= before
         assert properties_read == {
@@ -275,7 +277,7 @@ class TestRows:
 
 class TestReader:
     def test_empty_table_reads_as_no_rows(self, features_table: IcebergTable) -> None:
-        reader = features_reader(features_table, VGG16)
+        reader = CacheReader(features_table, FEATURES_VERSION_COLUMN, VGG16)
 
         assert reader.snapshot_reader.snapshot_id is None
         assert reader.read_keys().columns == ["id", "thumbnail_url", "written_at"]
@@ -295,7 +297,7 @@ class TestReader:
         )
         # Appended later, written earlier.
         _append_rows(features_table, _features_row("img00001", value=0.75))
-        reader = features_reader(features_table, VGG16)
+        reader = CacheReader(features_table, FEATURES_VERSION_COLUMN, VGG16)
 
         keys = _by_id(reader.read_keys())
         rows = _by_id(reader.read_rows(["img00001", "img00002"]))
@@ -318,8 +320,8 @@ class TestReader:
             # Written later than the other model's row of the same image.
             _features_row("img00001", SIGLIP2, value=0.75, size=768, minutes=5),
         )
-        vgg16 = features_reader(features_table, VGG16)
-        siglip2 = features_reader(features_table, SIGLIP2)
+        vgg16 = CacheReader(features_table, FEATURES_VERSION_COLUMN, VGG16)
+        siglip2 = CacheReader(features_table, FEATURES_VERSION_COLUMN, SIGLIP2)
 
         assert sorted(vgg16.read_keys()["id"]) == ["img00001", "img00002"]
         assert siglip2.read_keys()["id"].to_list() == ["img00001"]
@@ -330,7 +332,11 @@ class TestReader:
         assert siglip2.read_rows(ids)["features"].to_list() == [[0.75] * 768]
         bucket = id_bucket("img00001")
         assert siglip2.read_bucket(bucket)["features"].to_list() == [[0.75] * 768]
-        assert features_reader(features_table, "another").read_keys().is_empty()
+        assert (
+            CacheReader(features_table, FEATURES_VERSION_COLUMN, "another")
+            .read_keys()
+            .is_empty()
+        )
 
     def test_keys_are_read_from_the_files_of_one_version_only(
         self, features_table: IcebergTable
@@ -340,12 +346,12 @@ class TestReader:
         _append_rows(features_table, *vgg16_rows, *siglip2_rows)
         _delete_data_files(features_table, lambda partition: partition[0] == VGG16)
 
-        keys = features_reader(features_table, SIGLIP2).read_keys()
+        keys = CacheReader(features_table, FEATURES_VERSION_COLUMN, SIGLIP2).read_keys()
 
         assert keys.columns == ["id", "thumbnail_url", "written_at"]
         assert sorted(keys["id"]) == IDS[:10]
         with pytest.raises(FileNotFoundError):
-            features_reader(features_table, VGG16).read_keys()
+            CacheReader(features_table, FEATURES_VERSION_COLUMN, VGG16).read_keys()
 
     def test_palette_encoder_versions_are_read_separately(
         self, image_properties_table: IcebergTable
@@ -356,8 +362,12 @@ class TestReader:
             _image_properties_row("img00001", "palette-v2", value=0.75, minutes=5),
             _image_properties_row("img00002", "palette-v2", value=0.75),
         )
-        version_1 = image_properties_reader(image_properties_table, PALETTE_V1)
-        version_2 = image_properties_reader(image_properties_table, "palette-v2")
+        version_1 = CacheReader(
+            image_properties_table, IMAGE_PROPERTIES_VERSION_COLUMN, PALETTE_V1
+        )
+        version_2 = CacheReader(
+            image_properties_table, IMAGE_PROPERTIES_VERSION_COLUMN, "palette-v2"
+        )
 
         assert version_1.read_keys()["id"].to_list() == ["img00001"]
         assert sorted(version_2.read_keys()["id"]) == ["img00001", "img00002"]
@@ -369,7 +379,7 @@ class TestReader:
     ) -> None:
         _append_rows(features_table, *[_features_row(i) for i in IDS])
         _append_rows(features_table, *[_features_row(i, SIGLIP2) for i in IDS])
-        reader = features_reader(features_table, VGG16)
+        reader = CacheReader(features_table, FEATURES_VERSION_COLUMN, VGG16)
         expected: dict[int, list[str]] = {}
         for image_id in IDS:
             expected.setdefault(id_bucket(image_id), []).append(image_id)
@@ -390,7 +400,7 @@ class TestReader:
         bucket = id_bucket(IDS[0])
         in_bucket = [image_id for image_id in IDS if id_bucket(image_id) == bucket]
         _delete_data_files(features_table, lambda partition: partition[1] != bucket)
-        reader = features_reader(features_table, VGG16)
+        reader = CacheReader(features_table, FEATURES_VERSION_COLUMN, VGG16)
 
         assert sorted(reader.read_bucket(bucket)["id"]) == in_bucket
         assert sorted(reader.read_rows(in_bucket)["id"]) == in_bucket
@@ -402,7 +412,7 @@ class TestReader:
         self, features_table: IcebergTable
     ) -> None:
         _append_rows(features_table, *[_features_row(i) for i in IDS])
-        reader = features_reader(features_table, VGG16)
+        reader = CacheReader(features_table, FEATURES_VERSION_COLUMN, VGG16)
 
         rows = reader.read_rows(["img00003", "img00040", "missing"])
 
@@ -413,7 +423,7 @@ class TestReader:
         self, features_table: IcebergTable
     ) -> None:
         _append_rows(features_table, _features_row("img00001", value=0.25))
-        pinned = features_reader(features_table, VGG16)
+        pinned = CacheReader(features_table, FEATURES_VERSION_COLUMN, VGG16)
         bucket = id_bucket("img00001")
         _append_rows(
             features_table,
@@ -423,14 +433,16 @@ class TestReader:
 
         pinned_id = pinned.snapshot_reader.snapshot_id
         assert pinned_id is not None
-        later_step = features_reader(features_table, VGG16, pinned_id)
+        later_step = CacheReader(
+            features_table, FEATURES_VERSION_COLUMN, VGG16, pinned_id
+        )
         for reader in (pinned, later_step):
             assert reader.read_keys()["id"].to_list() == ["img00001"]
             rows = reader.read_rows(["img00001", "img00002"])
             assert rows["features"].to_list() == [[0.25] * 8]
             assert reader.read_bucket(bucket)["features"].to_list() == [[0.25] * 8]
 
-        current = features_reader(features_table, VGG16)
+        current = CacheReader(features_table, FEATURES_VERSION_COLUMN, VGG16)
         assert current.snapshot_reader.snapshot_id != pinned_id
         assert sorted(current.read_keys()["id"]) == ["img00001", "img00002"]
         assert current.read_rows(["img00001"])["features"].to_list() == [[0.75] * 8]
@@ -440,12 +452,12 @@ class TestReader:
             PartitionField(2, 1000, IdentityTransform(), "model_identity"),
             PartitionField(1, 1001, BucketTransform(4), "id_bucket"),
         )
-        config = _test_config(FEATURES_LOCAL_ICEBERG_CONFIG).model_copy(
+        config = _test_config(FEATURES_TABLE.local).model_copy(
             update={"partition_spec": four_buckets}
         )
-        table = get_iceberg_table(config, create_if_not_exists=True)
+        table = get_local_table(config, create_if_not_exists=True)
         try:
             with pytest.raises(ValueError, match="partition spec"):
-                features_reader(table, VGG16)
+                CacheReader(table, FEATURES_VERSION_COLUMN, VGG16)
         finally:
             table.catalog.drop_table(table.name())

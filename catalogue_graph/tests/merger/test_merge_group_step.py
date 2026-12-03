@@ -8,6 +8,7 @@ import polars as pl
 import pytest
 from elasticsearch import Elasticsearch
 
+from id_minter.iceberg import WORKS_IDENTIFIED_TABLE
 from ingestor.models.merged.work import MergedWork
 from merger.merge import MergedComponent
 from merger.models.step_events import MergeGroupEvent
@@ -75,9 +76,7 @@ def run(
         return {i: documents[i] for i in ids if i in documents}
 
     table = table or iceberg_table(pl.DataFrame(), EVENT.iceberg_snapshot_id)
-    monkeypatch.setattr(
-        merge_group, "get_works_identified_table", lambda use_rest: table
-    )
+    monkeypatch.setattr(WORKS_IDENTIFIED_TABLE, "get_table", lambda use_rest: table)
     monkeypatch.setattr(merge_group, "read_documents", read_documents)
     es_client = cast(Elasticsearch, MockElasticsearchClient({}, ""))
     return merge_group.handler(EVENT, es_client=es_client), read

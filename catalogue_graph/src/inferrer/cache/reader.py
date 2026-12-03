@@ -9,9 +9,7 @@ from pyiceberg.table import Table as IcebergTable
 from adapters.utils.iceberg_lookup import IcebergSnapshotReader
 from inferrer.cache.schemata import (
     CACHE_LATEST_ROW_ORDER,
-    FEATURES_VERSION_COLUMN,
     ID_BUCKET_FIELD,
-    IMAGE_PROPERTIES_VERSION_COLUMN,
     id_bucket,
     partition_spec,
 )
@@ -69,19 +67,3 @@ class CacheReader:
             latest_by=CACHE_LATEST_ROW_ORDER,
             partition=partition,
         )
-
-
-def features_reader(
-    table: IcebergTable, model_identity: str, snapshot_id: int | None = None
-) -> CacheReader:
-    """A reader of one model identity's rows at the given snapshot, or the current one."""
-    return CacheReader(table, FEATURES_VERSION_COLUMN, model_identity, snapshot_id)
-
-
-def image_properties_reader(
-    table: IcebergTable, palette_encoder_version: str, snapshot_id: int | None = None
-) -> CacheReader:
-    """A reader of one palette encoder version's rows at the given snapshot, or the current one."""
-    return CacheReader(
-        table, IMAGE_PROPERTIES_VERSION_COLUMN, palette_encoder_version, snapshot_id
-    )

@@ -14,7 +14,7 @@ from pyiceberg.table import Table as IcebergTable
 import config
 from core.document import Document
 from core.sinks import ElasticsearchSink
-from id_minter.iceberg import get_works_identified_table
+from id_minter.iceberg import WORKS_IDENTIFIED_TABLE
 from inferrer.models import InitialImage
 from ingestor.models.merged.work import MergedWork
 from merger.documents import read_documents, take_works
@@ -47,7 +47,7 @@ def handler(
 ) -> MergeGroupResult:
     setup_logging(execution_context)
 
-    table = get_works_identified_table(use_rest_api_table)
+    table = WORKS_IDENTIFIED_TABLE.get_table(use_rest_api_table)
     merged_time = _snapshot_time(table, event.iceberg_snapshot_id)
     changed = df_from_s3_parquet(event.get_s3_uri("changed_components")).filter(
         pl.col("group") == event.group

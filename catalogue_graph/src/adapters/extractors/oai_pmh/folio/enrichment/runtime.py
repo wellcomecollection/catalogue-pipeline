@@ -20,7 +20,6 @@ from adapters.extractors.oai_pmh.folio.enrichment.inventory_client import (
     FolioInventoryClient,
 )
 from adapters.utils.adapter_store import AdapterStore
-from adapters.utils.iceberg import get_local_table, get_rest_api_table
 from clients.folio_client import OkapiAuth
 from utils.aws import get_ssm_parameter
 
@@ -35,16 +34,7 @@ def build_inventory_store(
     ``create_if_not_exists=False`` so it does not need (and is not granted) the
     s3tables create permissions.
     """
-    if use_rest_api_table:
-        table = get_rest_api_table(
-            config.INVENTORY_REST_API_ICEBERG_CONFIG,
-            create_if_not_exists=create_if_not_exists,
-        )
-    else:
-        table = get_local_table(
-            config.INVENTORY_LOCAL_ICEBERG_CONFIG,
-            create_if_not_exists=create_if_not_exists,
-        )
+    table = config.INVENTORY_TABLE.get_table(use_rest_api_table, create_if_not_exists)
     return AdapterStore(table, namespace=config.INVENTORY_NAMESPACE)
 
 

@@ -15,6 +15,12 @@ locals {
 
   # Retry transient ECS infrastructure errors only. Application failures (e.g. a
   # poisoned-doc error) are intentionally NOT retried so they surface promptly.
+  inference_cache_env_vars = var.image_inference.use_cache ? {
+    IMAGE_USE_CACHE               = "true"
+    IMAGE_MODEL_IDENTITY          = var.image_inference.model_identity
+    IMAGE_PALETTE_ENCODER_VERSION = var.image_inference.palette_encoder_version
+  } : {}
+
   inference_ecs_retry = [
     # Placement contention: concurrent runTask calls race for instances
     # (`Insufficient CPU available`) or hit an ASG still scaling up, so retry
@@ -59,12 +65,15 @@ module "image_inferrer" {
     command      = ["inferrer.steps.find_work.lambda_handler"]
     memory_size  = 1024
     timeout      = 300 # 5 minutes
-    environment_variables = {
-      PIPELINE_DATE        = var.pipeline_date
-      GRAPH_DATE           = var.graph_date
-      INDEX_DATE_INITIAL   = var.index_dates.initial
-      INDEX_DATE_AUGMENTED = var.index_dates.augmented
-    }
+    environment_variables = merge(
+      {
+        PIPELINE_DATE        = var.pipeline_date
+        GRAPH_DATE           = var.graph_date
+        INDEX_DATE_INITIAL   = var.index_dates.initial
+        INDEX_DATE_AUGMENTED = var.index_dates.augmented
+      },
+      local.inference_cache_env_vars,
+    )
   }
 
   vpc_config = {
@@ -75,7 +84,7 @@ module "image_inferrer" {
     ]
   }
 
-  find_work_read_policy_json = data.aws_iam_policy_document.inference_manager_pipeline_storage_secret_read.json
+  find_work_read_policy_json = data.aws_iam_policy_document.inference_find_work_read.json
 
   partition_s3_arns = [
     "arn:aws:s3:::wellcomecollection-catalogue-graph/graph-*/*/inferrer/*"
@@ -143,6 +152,18 @@ module "image_inferrer" {
   }
 
   alarm_topic_arn = local.monitoring_infra["chatbot_topic_arn"]
+}
+
+# With the cache in use, find work also reads the cache tables and publishes
+# its hit and miss counts.
+data "aws_iam_policy_document" "inference_find_work_read" {
+  source_policy_documents = concat(
+    [data.aws_iam_policy_document.inference_manager_pipeline_storage_secret_read.json],
+    var.image_inference.use_cache ? [
+      data.aws_iam_policy_document.inference_cache_read.json,
+      data.aws_iam_policy_document.inference_manager_cloudwatch_write.json,
+    ] : [],
+  )
 }
 
 # Keep pre-module resources updating in place; removable once every stack

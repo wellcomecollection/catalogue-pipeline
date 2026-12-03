@@ -25,6 +25,7 @@ from elasticsearch import Elasticsearch
 from pyiceberg.table import Table as IcebergTable
 
 from id_minter.config import IdMinterConfig, RDSClientConfig
+from id_minter.iceberg import WORKS_IDENTIFIED_TABLE
 from id_minter.id_minting_source import IdMintingSource
 from id_minter.models.identifier import IdResolver, SourceIdentifierKey
 from id_minter.models.step_events import (
@@ -920,8 +921,9 @@ class TestBuildRuntime:
         )
 
         with (
-            patch(
-                "id_minter.steps.id_minter.get_works_identified_table",
+            patch.object(
+                WORKS_IDENTIFIED_TABLE,
+                "get_table",
                 side_effect=RuntimeError("no route to S3 Tables"),
             ),
             pytest.raises(RuntimeError, match="no route to S3 Tables"),
@@ -948,7 +950,7 @@ class TestBuildRuntime:
                 return_value=MagicMock(spec=IdResolver),
             ),
             patch("id_minter.steps.id_minter.log_runtime_config"),
-            patch("id_minter.steps.id_minter.get_works_identified_table") as get_table,
+            patch.object(WORKS_IDENTIFIED_TABLE, "get_table") as get_table,
         ):
             local_handler(argparse.ArgumentParser())
 

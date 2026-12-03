@@ -180,11 +180,15 @@ class ElasticSource(BaseSource):
         search_after = None
         while hits := self.search(slice_index, search_after):
             for hit in hits:
-                queue.put(hit["_source"])
+                queue.put(self.item(hit))
 
             search_after = hits[-1]["sort"]
 
         queue.put(None)
+
+    def item(self, hit: dict) -> Any:
+        """The item streamed for one search hit."""
+        return hit["_source"]
 
     def run_worker(self, slice_index: int, queue: Queue) -> None:
         def worker() -> None:
@@ -252,12 +256,5 @@ class ElasticIdsSource(ElasticSource):
             logger.warning("Could not close point in time", error=str(e))
         self.pit_id = None
 
-    def worker_target(self, slice_index: int, queue: Queue) -> None:
-        search_after = None
-        while hits := self.search(slice_index, search_after):
-            for hit in hits:
-                queue.put(hit["_id"])
-
-            search_after = hits[-1]["sort"]
-
-        queue.put(None)
+    def item(self, hit: dict) -> Any:
+        return hit["_id"]

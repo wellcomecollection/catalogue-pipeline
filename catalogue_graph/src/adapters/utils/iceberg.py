@@ -1,5 +1,6 @@
 import contextlib
 import os
+from dataclasses import dataclass
 from typing import Any
 
 import boto3
@@ -204,3 +205,19 @@ def get_rest_api_table(
         create_if_not_exists=create_if_not_exists,
         **params,
     )
+
+
+@dataclass
+class IcebergTableBuilder:
+    """The local and S3 Tables configurations of one Iceberg table."""
+
+    local: LocalIcebergTableConfig
+    rest_api: RestApiIcebergTableConfig
+
+    def get_table(
+        self, use_rest_api_table: bool, create_if_not_exists: bool = False
+    ) -> IcebergTable:
+        if use_rest_api_table:
+            return get_rest_api_table(self.rest_api, create_if_not_exists)
+
+        return get_local_table(self.local, create_if_not_exists)
