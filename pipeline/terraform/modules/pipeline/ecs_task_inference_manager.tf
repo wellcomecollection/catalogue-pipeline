@@ -46,21 +46,22 @@ locals {
 
   log_router_memory = 50
 
-  # The task has no sidecar for an inferrer the manager runs itself. The aspect
-  # ratio CPU and memory go to the remaining sidecars. The palette CPU and
-  # memory go to the manager.
+  inferrer_cpu            = floor(0.5 * (local.total_cpu - local.manager_cpu - local.aspect_ratio_cpu))
+  feature_inferrer_memory = local.total_memory - local.manager_memory - local.aspect_ratio_memory - local.palette_inferrer_memory - local.log_router_memory
+
+  # A sidecar's CPU and memory go to the manager when the manager runs its inferrer.
   in_process_sidecars = concat(
     var.image_inference.aspect_ratio_in_process ? ["aspect_ratio_inferrer"] : [],
     var.image_inference.palette_in_process ? ["palette_inferrer"] : [],
   )
-  reserved_aspect_ratio_cpu    = var.image_inference.aspect_ratio_in_process ? 0 : local.aspect_ratio_cpu
-  reserved_aspect_ratio_memory = var.image_inference.aspect_ratio_in_process ? 0 : local.aspect_ratio_memory
-
-  inferrer_cpu            = floor(0.5 * (local.total_cpu - local.manager_cpu - local.reserved_aspect_ratio_cpu))
-  feature_inferrer_memory = local.total_memory - local.manager_memory - local.reserved_aspect_ratio_memory - local.palette_inferrer_memory - local.log_router_memory
-
-  in_process_palette_cpu    = var.image_inference.palette_in_process ? local.inferrer_cpu : 0
-  in_process_palette_memory = var.image_inference.palette_in_process ? local.palette_inferrer_memory : 0
+  in_process_cpu = sum([
+    var.image_inference.aspect_ratio_in_process ? local.aspect_ratio_cpu : 0,
+    var.image_inference.palette_in_process ? local.inferrer_cpu : 0,
+  ])
+  in_process_memory = sum([
+    var.image_inference.aspect_ratio_in_process ? local.aspect_ratio_memory : 0,
+    var.image_inference.palette_in_process ? local.palette_inferrer_memory : 0,
+  ])
 }
 
 module "inference_manager_ecs_task" {
@@ -68,8 +69,8 @@ module "inference_manager_ecs_task" {
   task_name = local.inference_manager_container_name
 
   manager_image  = "${data.aws_ecr_repository.unified_pipeline_task.repository_url}:env.${var.pipeline_date}"
-  manager_cpu    = local.manager_cpu + local.in_process_palette_cpu
-  manager_memory = local.manager_memory + local.in_process_palette_memory
+  manager_cpu    = local.manager_cpu + local.in_process_cpu
+  manager_memory = local.manager_memory + local.in_process_memory
 
   manager_env_vars = {
     FEATURE_INFERRER_HOST      = "localhost"

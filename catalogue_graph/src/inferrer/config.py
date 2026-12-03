@@ -7,6 +7,13 @@ from typing import Self
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from inferrer.adapters import (
+    ASPECT_RATIO_INFERRER,
+    FEATURE_INFERRER,
+    PALETTE_INFERRER,
+    Inferrer,
+)
+
 ENVIRONMENT_VARIABLES = {
     "aspect_ratio_in_process": "IMAGE_ASPECT_RATIO_IN_PROCESS",
     "palette_in_process": "IMAGE_PALETTE_IN_PROCESS",
@@ -38,14 +45,14 @@ class ImageInferenceConfig(BaseModel):
         return self
 
     @property
-    def in_process_inferrers(self) -> frozenset[str]:
-        """Names of the inferrers the manager runs itself, with no sidecar."""
-        names = set()
-        if self.aspect_ratio_in_process:
-            names.add("aspect_ratio")
-        if self.palette_in_process:
-            names.add("palette")
-        return frozenset(names)
+    def sidecars(self) -> list[Inferrer]:
+        """The inferrers to call over HTTP: those the manager does not run itself."""
+        sidecars = [FEATURE_INFERRER]
+        if not self.palette_in_process:
+            sidecars.append(PALETTE_INFERRER)
+        if not self.aspect_ratio_in_process:
+            sidecars.append(ASPECT_RATIO_INFERRER)
+        return sidecars
 
     @classmethod
     def from_env(cls) -> ImageInferenceConfig:
