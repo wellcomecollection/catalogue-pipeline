@@ -8,6 +8,8 @@ WORKDIR /app
 
 # Copy dependency files
 COPY pyproject.toml uv.lock ./
+# The shared package is a path dependency, so it has to be in place before the sync.
+COPY packages/ ./packages/
 
 # Install uv and pip-system-certs
 # pip-system-certs allows using system CA certificates when making HTTPS requests
