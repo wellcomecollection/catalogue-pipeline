@@ -13,6 +13,8 @@ WORKDIR /app
 
 # Copy dependency files
 COPY pyproject.toml uv.lock ./
+# The shared package is a path dependency, so it has to be in place before the sync.
+COPY packages/ ./packages/
 
 # Install uv
 RUN pip install uv==0.13.7

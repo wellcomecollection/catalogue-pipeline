@@ -64,8 +64,8 @@ enrichment closes that gap:
    don't reach the inventory store until the next `--folio-inventory-only` rebuild
    (wellcomecollection/platform#6815).
 3. At **transform time** the FOLIO transformer joins the inventory store onto each bib
-   record by instance id and parses the stored record with the models in
-   `enrichment/models.py`; `FolioWorkBuilder` emits items carrying a `folio-item`
+   record by instance id and parses the stored record with the models in the shared
+   [`folio_inventory`](../../../../../packages/folio_inventory/) package; `FolioWorkBuilder` emits items carrying a `folio-item`
    source identifier with the inventory UUID. When an instance has not been enriched,
    it emits no items (it never guesses from MARC 952), so works stay valid.
 

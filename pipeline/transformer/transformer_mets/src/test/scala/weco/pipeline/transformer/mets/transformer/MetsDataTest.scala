@@ -46,7 +46,7 @@ class MetsDataTest
       value = bibNumber
     )
 
-    val url = s"https://iiif.wellcomecollection.org/presentation/v2/$bibNumber"
+    val url = s"https://iiif.wellcomecollection.org/presentation/$bibNumber"
     val digitalLocation = DigitalLocation(
       url = url,
       locationType = LocationType.IIIFPresentationAPI,
@@ -121,7 +121,7 @@ class MetsDataTest
       value = bibNumber
     )
 
-    val url = s"https://iiif.wellcomecollection.org/presentation/v2/$bibNumber"
+    val url = s"https://iiif.wellcomecollection.org/presentation/$bibNumber"
     val digitalLocation =
       DigitalLocation(
         url = url,
@@ -386,7 +386,7 @@ class MetsDataTest
       ),
       DigitalLocation(
         url =
-          s"https://iiif.wellcomecollection.org/presentation/v2/${metsData.recordIdentifier}",
+          s"https://iiif.wellcomecollection.org/presentation/${metsData.recordIdentifier}",
         locationType = LocationType.IIIFPresentationAPI,
         license = Some(License.CCBYNC)
       )

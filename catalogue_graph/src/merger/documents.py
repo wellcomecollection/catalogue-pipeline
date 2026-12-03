@@ -5,7 +5,7 @@ import json
 import structlog
 from pyiceberg.table import Table as IcebergTable
 
-from adapters.utils.iceberg_lookup import IcebergTableLookup
+from adapters.utils.iceberg_lookup import IcebergSnapshotReader
 from id_minter.schemata import WORKS_IDENTIFIED_CURRENT_ROW_ORDER
 from models.pipeline.identified.work import IdentifiedWork
 
@@ -19,9 +19,13 @@ def read_documents(
     source version, then latest write."""
     if not ids:
         return {}
-    lookup = IcebergTableLookup.for_snapshot(table, key="id", snapshot_id=snapshot_id)
-    rows = lookup.fetch(
-        ids, columns=("id", "content"), latest_by=WORKS_IDENTIFIED_CURRENT_ROW_ORDER
+    reader = IcebergSnapshotReader(table, "id", snapshot_id)
+    if not reader.data_files():
+        raise ValueError(f"{'.'.join(table.name())} has no data files")
+    rows = reader.read_rows(
+        columns=("id", "content"),
+        keys=ids,
+        latest_by=WORKS_IDENTIFIED_CURRENT_ROW_ORDER,
     )
     logger.info("Read documents", wanted=len(ids), found=rows.height)
     return dict(zip(rows["id"], rows["content"], strict=True))

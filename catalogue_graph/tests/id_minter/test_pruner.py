@@ -9,13 +9,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from freezegun import freeze_time
+from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.expressions import EqualTo
 from pyiceberg.io.pyarrow import schema_to_pyarrow
 from pyiceberg.table import Table as IcebergTable
 
 import id_minter.pruner as pruner
 from adapters.utils.iceberg import LocalIcebergTableConfig, get_local_table
-from adapters.utils.iceberg_lookup import IcebergTableLookup
+from adapters.utils.iceberg_lookup import IcebergSnapshotReader
 from id_minter.pruner import COMMIT_BACKOFF_MAX_TIME, prune
 from id_minter.reporting import PrunerReport
 from id_minter.schemata import (
@@ -140,12 +141,11 @@ class TestPrune:
             table.refresh()
             snapshot = table.current_snapshot()
             assert snapshot is not None
-            lookup = IcebergTableLookup.for_snapshot(
-                table, key="id", snapshot_id=snapshot.snapshot_id
-            )
-            documents = lookup.fetch(
-                ids,
+            documents = IcebergSnapshotReader(
+                table, "id", snapshot.snapshot_id
+            ).read_rows(
                 columns=("id", "content"),
+                keys=ids,
                 latest_by=WORKS_IDENTIFIED_CURRENT_ROW_ORDER,
             )
             return (
@@ -394,6 +394,25 @@ class TestPrunerStep:
             "superseded_row_count": 0,
             "superseded_share": 0,
         }
+
+    def test_reports_an_empty_table_when_it_does_not_exist_yet(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def missing_table(_: bool) -> IcebergTable:
+            raise NoSuchTableError("works_identified")
+
+        monkeypatch.setattr(pruner_step, "get_works_identified_table", missing_table)
+        reports: list[PrunerReport] = []
+        monkeypatch.setattr(
+            PrunerReport, "publish", lambda report: reports.append(report)
+        )
+
+        result = pruner_step.handler()
+
+        assert result.pruned is False
+        (report,) = reports
+        assert report.row_count == 0
+        assert report.superseded_share == 0
 
     def test_publishes_the_metrics_the_alarm_reads(
         self, monkeypatch: pytest.MonkeyPatch

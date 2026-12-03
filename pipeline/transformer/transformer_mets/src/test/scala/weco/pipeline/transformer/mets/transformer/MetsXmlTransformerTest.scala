@@ -40,8 +40,7 @@ class MetsXmlTransformerTest
         thumbnailReference = Some(thumbnailRef),
         version = 1,
         modifiedTime = now,
-        createdDate = Some("2018-06-26T23:45:51Z"),
-        locationPrefix = "v2/"
+        createdDate = Some("2018-06-26T23:45:51Z")
       )
     )
   }
@@ -91,8 +90,7 @@ class MetsXmlTransformerTest
         thumbnailReference = Some(thumbnailRef),
         version = 1,
         modifiedTime = now,
-        createdDate = Some("2016-09-07T09:38:57Z"),
-        locationPrefix = "v2/"
+        createdDate = Some("2016-09-07T09:38:57Z")
       )
     )
   }
@@ -136,7 +134,6 @@ class MetsXmlTransformerTest
         version = 1,
         modifiedTime = now,
         createdDate = Some("2016-09-07T09:38:57Z"),
-        locationPrefix = "v2/",
         fileReferences = createFileReferences(2, "b30246039"),
         thumbnailReference = Some(thumbnailRef)
       )
@@ -161,8 +158,7 @@ class MetsXmlTransformerTest
         thumbnailReference = Some(thumbnailRef),
         version = 2,
         modifiedTime = now,
-        createdDate = None, // Should be None for version != 1
-        locationPrefix = "v2/"
+        createdDate = None // Should be None for version != 1
       )
     )
   }

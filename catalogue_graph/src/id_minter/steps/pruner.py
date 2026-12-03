@@ -5,6 +5,7 @@ import os
 import typing
 
 import structlog
+from pyiceberg.exceptions import NoSuchTableError
 
 from id_minter.iceberg import get_works_identified_table
 from id_minter.pruner import PruneResult, prune
@@ -22,8 +23,14 @@ def handler(
 ) -> PruneResult:
     setup_logging(execution_context)
 
-    table = get_works_identified_table(use_rest_api_table)
-    result = prune(table)
+    try:
+        table = get_works_identified_table(use_rest_api_table)
+    except NoSuchTableError:
+        # The id minter creates the table on its first run.
+        logger.info("The table does not exist yet, nothing to prune")
+        result = PruneResult(pruned=False, row_count=0, superseded_row_count=0)
+    else:
+        result = prune(table)
     PrunerReport(
         pipeline_date=PIPELINE_DATE,
         row_count=result.row_count,

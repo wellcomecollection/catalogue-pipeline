@@ -262,8 +262,9 @@ Transformer-side behaviour to be aware of:
 - Items suppressed from discovery are left off the work. Every other item whose location resolves gets a physical
   location and an access condition from `adapters/transformers/folio/` (`locations.py` and `access_conditions.py`),
   following the mappings in [docs/folio](../../../docs/folio/). An item with an unmapped location, a no-location code
-  or an ambiguous bound-with host gets neither, and keeps any display note as its note. The access decision table
-  itself is data, in `folio/access_rules/rules.csv`.
+  or an ambiguous bound-with host gets neither, and keeps any display note as its note. The rules behind both, and the
+  access decision table as data in `access_rules/rules.csv`, live in the shared
+  [`folio_inventory`](../../../packages/folio_inventory/) package, which the items API uses too.
 
 See [Item enrichment](../extractors/oai_pmh/folio/README.md#item-enrichment) in the FOLIO adapter README for the full
 design, including how the inventory store is populated and kept current.

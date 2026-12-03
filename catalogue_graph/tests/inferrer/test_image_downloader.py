@@ -10,7 +10,7 @@ from inferrer.image_downloader import (
     delete_image,
     download_image,
     file_url,
-    get_image_url,
+    get_thumbnail_url,
     local_image_path,
     save_image,
 )
@@ -38,23 +38,23 @@ def _patch_get_sequence(monkeypatch: MonkeyPatch, items: list) -> dict:
     return state
 
 
-def test_get_image_url_rewrites_info_json_to_thumbnail() -> None:
+def test_get_thumbnail_url_rewrites_info_json_to_thumbnail() -> None:
     image = make_initial_image("img1", "http://iiif.test/image/V1/info.json")
-    assert get_image_url(image) == (
+    assert get_thumbnail_url(image) == (
         "http://iiif.test/image/V1/full/!400,400/0/default.jpg"
     )
 
 
-def test_get_image_url_passes_through_non_info_json() -> None:
+def test_get_thumbnail_url_passes_through_non_info_json() -> None:
     image = make_initial_image("img1", "http://iiif.test/image/V1.jpg")
-    assert get_image_url(image) == "http://iiif.test/image/V1.jpg"
+    assert get_thumbnail_url(image) == "http://iiif.test/image/V1.jpg"
 
 
-def test_get_image_url_none_when_no_iiif_location() -> None:
+def test_get_thumbnail_url_none_when_no_iiif_location() -> None:
     doc = initial_image_doc("img1", "http://x")
     doc["locations"][0]["locationType"] = {"id": "online-resource"}
     image = InitialImage.model_validate(doc)
-    assert get_image_url(image) is None
+    assert get_thumbnail_url(image) is None
 
 
 def test_save_then_delete_cleans_up_directory(tmp_path: Path) -> None:

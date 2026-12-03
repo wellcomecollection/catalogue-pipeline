@@ -79,23 +79,8 @@ def _build_item(
         # No location to carry an access condition, so the display note stays on the item.
         return Item(id=identifier, title=title, note=item.display_note)
 
-    location = item.effective_location
-    # A resolved location, own or bound-with, always comes from an effective location.
-    assert location is not None
     access_condition = evaluate(
-        FolioItemData(
-            item_status=item.status,
-            statistical_code=item.statistical_codes[0].code
-            if item.statistical_codes
-            else None,
-            # FOLIO circulation applies the temporary loan type when one is set.
-            loan_type=item.temporary_loan_type or item.permanent_loan_type,
-            library=location.library_name,
-            location_code=location.code,
-            location_type=item_location.location_type.id,
-            material_type=item.material_type,
-            display_note=item.display_note,
-        )
+        FolioItemData.from_item(item, item_location.location_type.id)
     )
     return Item(
         id=identifier,

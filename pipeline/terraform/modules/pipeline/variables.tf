@@ -113,16 +113,27 @@ variable "enable_id_minter_schedule" {
   description = "Whether the id-minter sweep schedule and its id-generator id-pool top-up schedule are enabled."
 }
 
-variable "enable_experimental_merger" {
+variable "enable_batch_merger" {
   type        = bool
   default     = false
-  description = "Whether the id-minter also appends each work it mints to the experimental works_identified Iceberg table, and the batch merger matches and merges from that table after each id-minter execution."
+  description = "Whether the id-minter appends each work it mints to the works_identified Iceberg table, and the batch merger matches and merges from that table after each id-minter execution."
 }
 
 variable "batch_merger_index_date" {
   type        = string
   default     = null
   description = "The date of the works-denormalised and images-initial indices the batch merger writes to. Set with the elastic_indices variable of the same name."
+}
+
+variable "batch_merger_max_concurrency" {
+  type        = number
+  default     = 5
+  description = "How many merge group Lambdas the batch merger runs at once. Each one writes to the pipeline's Elasticsearch cluster."
+
+  validation {
+    condition     = var.batch_merger_max_concurrency >= 1
+    error_message = "Must be at least 1. Step Functions reads 0 as no limit."
+  }
 }
 
 variable "image_inferrer_max_concurrency" {

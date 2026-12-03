@@ -16,16 +16,9 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 import config
-
-# InferredData and ParentWork are shared with the ingestor read path.
-from ingestor.models.augmented.image import (
-    ParentWork,
-)
+from ingestor.models.augmented.image import BaseImage
 from models.events import BasePipelineEvent
 from models.find_work import FindWorkEvent as BaseFindWorkEvent
-from models.pipeline.image_state import ImageState
-from models.pipeline.location import DigitalLocation
-from models.pipeline.serialisable import SerialisableModel
 
 DEFAULT_PARTITION_SIZE = 300
 
@@ -33,12 +26,8 @@ DEFAULT_PARTITION_SIZE = 300
 # --- Read model: a document from the `images-initial` index ---------------- #
 
 
-class InitialImage(SerialisableModel):
-    state: ImageState
-    source: ParentWork
-    locations: list[DigitalLocation]
-    version: int
-    modified_time: str
+class InitialImage(BaseImage):
+    pass
 
 
 # --- Step events ----------------------------------------------------------- #

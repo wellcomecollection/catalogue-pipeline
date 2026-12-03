@@ -16,6 +16,7 @@ import backoff
 import requests
 
 from inferrer.models import InitialImage
+from ingestor.models.augmented.image import BaseImage
 
 IIIF_IMAGE_LOCATION_TYPE = "iiif-image"
 INFO_JSON = "info.json"
@@ -55,7 +56,7 @@ def _to_thumbnail_url(url: str) -> str:
     return url
 
 
-def get_image_url(image: InitialImage) -> str | None:
+def get_thumbnail_url(image: BaseImage) -> str | None:
     for location in image.locations:
         if location.location_type.id == IIIF_IMAGE_LOCATION_TYPE:
             return _to_thumbnail_url(location.url)
@@ -105,7 +106,7 @@ def _fetch_image(url: str, timeout: float) -> requests.Response:
 
 def download_image(image: InitialImage, timeout: float) -> bytes:
     """The thumbnail bytes of the image."""
-    url = get_image_url(image)
+    url = get_thumbnail_url(image)
     if url is None:
         raise ImageDownloadError(
             f"Could not extract an image URL from locations on image "

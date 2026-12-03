@@ -64,7 +64,6 @@ case class InvisibleMetsData(
   createdDate: Option[String],
   version: Int,
   modifiedTime: Instant,
-  locationPrefix: String,
   fileReferences: List[FileReference] = Nil,
   thumbnailReference: Option[FileReference] = None
 ) extends MetsData {
@@ -75,8 +74,7 @@ case class InvisibleMetsData(
       license = accessConditions.licence,
       createdDate = createdDate,
       accessStatus = accessConditions.accessStatus,
-      accessConditionUsage = accessConditions.usage,
-      locationPrefix = locationPrefix
+      accessConditionUsage = accessConditions.usage
     )
     val item = Item[IdState.Unminted](
       id = IdState.Unidentifiable,
@@ -141,11 +139,6 @@ object InvisibleMetsData {
     version: Int,
     modifiedTime: Instant
   ): Result[InvisibleMetsData] = {
-    val locationPrefix = filesRoot match {
-      case _: GoobiMetsXml         => "v2/"
-      case _: ArchivematicaMetsXML => ""
-    }
-
     val createdDate = if (version == 1) {
       root.createdDate.map {
         dateStr =>
@@ -178,7 +171,6 @@ object InvisibleMetsData {
       createdDate = createdDate,
       version = version,
       modifiedTime = modifiedTime,
-      locationPrefix = locationPrefix,
       fileReferences = FileReferences(filesRoot),
       thumbnailReference = ThumbnailReference(filesRoot)
     )

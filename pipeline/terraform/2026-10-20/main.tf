@@ -1,3 +1,11 @@
+locals {
+  # The id minter appends to the works_identified Iceberg table, and the batch
+  # merger merges from it.
+  enable_batch_merger = true
+  # The indices the batch merger writes to, defined in elastic.tf.
+  batch_merger_index_date = "2026-12-01"
+}
+
 module "pipeline" {
   source = "../modules/pipeline"
 
@@ -13,8 +21,8 @@ module "pipeline" {
   index_dates = {
     source     = "2026-10-20"
     identified = "2026-10-20"
-    merged     = "2026-10-20"
-    initial    = "2026-10-20"
+    merged     = "2026-12-01"
+    initial    = "2026-12-01"
     augmented  = "2026-10-20"
     works      = "2026-10-20"
     concepts   = "2026-10-20"
@@ -40,6 +48,10 @@ module "pipeline" {
   # One bulk request per SQS batch instead of one per matcher result: serverless
   # charges about 260 ms per request whatever its size (wellcomecollection/platform#6714).
   merger_batch_indexing = true
+
+  enable_batch_merger          = local.enable_batch_merger
+  batch_merger_index_date      = local.batch_merger_index_date
+  batch_merger_max_concurrency = 30
 
   pipeline_date = local.pipeline_date // namespaces services
   graph_date    = "2026-10-20"        // namespaces graph database
