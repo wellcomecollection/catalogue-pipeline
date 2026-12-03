@@ -5,9 +5,6 @@ locals {
   batch_merger_s3_tables_bucket_arn = "arn:aws:s3tables:eu-west-1:${data.aws_caller_identity.current.account_id}:bucket/${local.infra_critical.catalogue_pipeline_table_bucket_name}"
   batch_merger_bucket               = "wellcomecollection-catalogue-graph"
 
-  # Every group writes to the cluster that serves production.
-  batch_merger_max_concurrency = 5
-
   batch_merger_lambda_retry = [
     {
       ErrorEquals = [
@@ -95,7 +92,7 @@ locals {
           ]) %}
         EOT
         )
-        MaxConcurrency = local.batch_merger_max_concurrency
+        MaxConcurrency = var.batch_merger_max_concurrency
         ItemProcessor = {
           ProcessorConfig = {
             Mode = "INLINE"
