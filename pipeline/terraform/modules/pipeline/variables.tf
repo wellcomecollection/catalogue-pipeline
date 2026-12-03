@@ -129,6 +129,11 @@ variable "batch_merger_max_concurrency" {
   type        = number
   default     = 5
   description = "How many merge group Lambdas the batch merger runs at once. Each one writes to the pipeline's Elasticsearch cluster."
+
+  validation {
+    condition     = var.batch_merger_max_concurrency >= 1
+    error_message = "Must be at least 1. Step Functions reads 0 as no limit."
+  }
 }
 
 variable "image_inferrer_max_concurrency" {
