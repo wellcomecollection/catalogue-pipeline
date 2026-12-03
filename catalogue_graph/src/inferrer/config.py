@@ -30,8 +30,9 @@ class ImageInferenceConfig(BaseModel):
 
     use_cache: bool = False
     # The feature model and the palette encoder this pipeline date uses.
-    model_identity: str
-    palette_encoder_version: str
+    # The defaults are those of the pipeline dates that set neither.
+    model_identity: str = "vgg16"
+    palette_encoder_version: str = "palette-v1"
 
     @property
     def sidecars(self) -> list[Inferrer]:

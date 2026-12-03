@@ -1,5 +1,4 @@
 import pytest
-from pydantic import ValidationError
 
 from inferrer.adapters import (
     ASPECT_RATIO_INFERRER,
@@ -79,16 +78,18 @@ def test_from_env_reads_the_versions(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "variable", ["IMAGE_MODEL_IDENTITY", "IMAGE_PALETTE_ENCODER_VERSION"]
-)
-def test_from_env_requires_both_versions(
-    monkeypatch: pytest.MonkeyPatch, variable: str
+def test_from_env_defaults_to_the_versions_of_the_live_pipelines(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv(variable)
+    monkeypatch.delenv("IMAGE_MODEL_IDENTITY", raising=False)
+    monkeypatch.delenv("IMAGE_PALETTE_ENCODER_VERSION", raising=False)
 
-    with pytest.raises(ValidationError):
-        ImageInferenceConfig.from_env()
+    config = ImageInferenceConfig.from_env()
+
+    assert (config.model_identity, config.palette_encoder_version) == (
+        "vgg16",
+        "palette-v1",
+    )
 
 
 def test_from_env_defaults_to_no_cache(monkeypatch: pytest.MonkeyPatch) -> None:

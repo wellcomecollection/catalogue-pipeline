@@ -29,9 +29,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 def pytest_configure(config: pytest.Config) -> None:
     # Cached loggers would hide their events from structlog.testing.capture_logs().
     os.environ.setdefault("LOG_CACHE_LOGGERS", "false")
-    # The inference manager reads its configuration on import.
-    os.environ.setdefault("IMAGE_MODEL_IDENTITY", "vgg16")
-    os.environ.setdefault("IMAGE_PALETTE_ENCODER_VERSION", "palette-v1")
 
 
 def pytest_collection_modifyitems(

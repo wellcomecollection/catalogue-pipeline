@@ -2,7 +2,7 @@ import pytest
 from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.table import Table as IcebergTable
 
-from inferrer.cache.iceberg import FEATURES_TABLE
+from inferrer.cache.iceberg import FEATURES_TABLE, IMAGE_PROPERTIES_TABLE
 from inferrer.cache.schemata import id_bucket
 from inferrer.models import (
     DEFAULT_COPY_PARTITION_SIZE,
@@ -220,6 +220,25 @@ def test_without_the_cache_every_image_is_partitioned_for_inference() -> None:
     assert _ids(result.partitions) == ["a", "b", "c"]
     assert result.copy_partitions == []
     assert _cache_metrics() == {}
+
+
+def test_without_the_cache_the_cache_tables_are_not_opened(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_open(*args: object, **kwargs: object) -> IcebergTable:
+        raise AssertionError("a cache table was opened")
+
+    monkeypatch.setattr(FEATURES_TABLE, "get_table", unexpected_open)
+    monkeypatch.setattr(IMAGE_PROPERTIES_TABLE, "get_table", unexpected_open)
+    mock_es_secrets("inferrer", PIPELINE_DATE)
+    _seed_images_with_locations(["a"])
+
+    event = FindWorkEvent(pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE)
+    result = find_work.handler(
+        event, es_mode="private", inference_config=inference_config()
+    )
+
+    assert _ids(result.partitions) == ["a"]
 
 
 def test_with_empty_cache_tables_every_image_is_a_miss(
