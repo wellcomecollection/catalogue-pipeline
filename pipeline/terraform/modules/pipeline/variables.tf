@@ -154,16 +154,11 @@ variable "image_inference" {
     aspect_ratio_in_process = optional(bool, false)
     palette_in_process      = optional(bool, false)
     use_cache               = optional(bool, false)
-    model_identity          = optional(string)
-    palette_encoder_version = optional(string)
+    model_identity          = optional(string, "vgg16")
+    palette_encoder_version = optional(string, "palette-v1")
   })
   default     = {}
-  description = "How this pipeline date infers image data. `aspect_ratio_in_process` and `palette_in_process` each make the inference manager compute that value itself, and the task then has no sidecar for it. `use_cache` makes find work split the images by the inference cache, reading the rows of `model_identity` and `palette_encoder_version`."
-
-  validation {
-    condition     = !var.image_inference.use_cache || (var.image_inference.model_identity != null && var.image_inference.palette_encoder_version != null)
-    error_message = "use_cache needs a model_identity and a palette_encoder_version."
-  }
+  description = "How this pipeline date infers image data. `aspect_ratio_in_process` and `palette_in_process` each make the inference manager compute that value itself, and the task then has no sidecar for it. `model_identity` and `palette_encoder_version` name the feature model and the palette encoder the date uses. `use_cache` makes find work split the images by the inference cache, reading the rows of those versions."
 }
 
 variable "elastic_vpce_security_group_id" {

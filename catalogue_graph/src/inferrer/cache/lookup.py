@@ -29,8 +29,6 @@ def open_cache_readers(
 ) -> CacheReaders | None:
     """Readers of the two cache tables at their current snapshots, for the versions
     the pipeline date uses. Returns None while either table does not exist."""
-    assert inference_config.model_identity is not None
-    assert inference_config.palette_encoder_version is not None
     try:
         features = FEATURES_TABLE.get_table(use_rest_api_table)
         image_properties = IMAGE_PROPERTIES_TABLE.get_table(use_rest_api_table)

@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from inferrer.adapters import (
     ASPECT_RATIO_INFERRER,
@@ -7,6 +8,7 @@ from inferrer.adapters import (
     Inferrer,
 )
 from inferrer.config import ImageInferenceConfig
+from tests.inferrer.factories import inference_config
 
 
 def test_from_env_defaults_to_every_inferrer_in_a_sidecar(
@@ -15,7 +17,7 @@ def test_from_env_defaults_to_every_inferrer_in_a_sidecar(
     monkeypatch.delenv("IMAGE_ASPECT_RATIO_IN_PROCESS", raising=False)
     monkeypatch.delenv("IMAGE_PALETTE_IN_PROCESS", raising=False)
 
-    assert ImageInferenceConfig.from_env() == ImageInferenceConfig(
+    assert ImageInferenceConfig.from_env() == inference_config(
         aspect_ratio_in_process=False, palette_in_process=False
     )
 
@@ -25,7 +27,7 @@ def test_from_env_reads_the_aspect_ratio_setting(
 ) -> None:
     monkeypatch.setenv("IMAGE_ASPECT_RATIO_IN_PROCESS", "true")
 
-    assert ImageInferenceConfig.from_env() == ImageInferenceConfig(
+    assert ImageInferenceConfig.from_env() == inference_config(
         aspect_ratio_in_process=True
     )
 
@@ -35,28 +37,26 @@ def test_from_env_reads_the_palette_setting(
 ) -> None:
     monkeypatch.setenv("IMAGE_PALETTE_IN_PROCESS", "true")
 
-    assert ImageInferenceConfig.from_env() == ImageInferenceConfig(
-        palette_in_process=True
-    )
+    assert ImageInferenceConfig.from_env() == inference_config(palette_in_process=True)
 
 
 @pytest.mark.parametrize(
     ("config", "sidecars"),
     [
         (
-            ImageInferenceConfig(),
+            inference_config(),
             [FEATURE_INFERRER, PALETTE_INFERRER, ASPECT_RATIO_INFERRER],
         ),
         (
-            ImageInferenceConfig(aspect_ratio_in_process=True),
+            inference_config(aspect_ratio_in_process=True),
             [FEATURE_INFERRER, PALETTE_INFERRER],
         ),
         (
-            ImageInferenceConfig(palette_in_process=True),
+            inference_config(palette_in_process=True),
             [FEATURE_INFERRER, ASPECT_RATIO_INFERRER],
         ),
         (
-            ImageInferenceConfig(aspect_ratio_in_process=True, palette_in_process=True),
+            inference_config(aspect_ratio_in_process=True, palette_in_process=True),
             [FEATURE_INFERRER],
         ),
     ],
@@ -65,3 +65,27 @@ def test_sidecars_leave_out_the_inferrers_run_in_process(
     config: ImageInferenceConfig, sidecars: list[Inferrer]
 ) -> None:
     assert config.sidecars == sidecars
+
+
+def test_from_env_reads_the_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IMAGE_MODEL_IDENTITY", "siglip2")
+    monkeypatch.setenv("IMAGE_PALETTE_ENCODER_VERSION", "palette-v2")
+
+    config = ImageInferenceConfig.from_env()
+
+    assert (config.model_identity, config.palette_encoder_version) == (
+        "siglip2",
+        "palette-v2",
+    )
+
+
+@pytest.mark.parametrize(
+    "variable", ["IMAGE_MODEL_IDENTITY", "IMAGE_PALETTE_ENCODER_VERSION"]
+)
+def test_from_env_requires_both_versions(
+    monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    monkeypatch.delenv(variable)
+
+    with pytest.raises(ValidationError):
+        ImageInferenceConfig.from_env()

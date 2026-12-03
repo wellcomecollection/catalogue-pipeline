@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import os
-from typing import Self
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict
 
 from inferrer.adapters import (
     ASPECT_RATIO_INFERRER,
@@ -30,19 +29,9 @@ class ImageInferenceConfig(BaseModel):
     palette_in_process: bool = False
 
     use_cache: bool = False
-    # The versions of the inference cache rows this pipeline date reads.
-    model_identity: str | None = None
-    palette_encoder_version: str | None = None
-
-    @model_validator(mode="after")
-    def _cache_needs_versions(self) -> Self:
-        if self.use_cache and not (
-            self.model_identity and self.palette_encoder_version
-        ):
-            raise ValueError(
-                "use_cache needs a model_identity and a palette_encoder_version"
-            )
-        return self
+    # The feature model and the palette encoder this pipeline date uses.
+    model_identity: str
+    palette_encoder_version: str
 
     @property
     def sidecars(self) -> list[Inferrer]:

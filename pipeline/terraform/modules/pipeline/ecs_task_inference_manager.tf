@@ -62,6 +62,15 @@ locals {
     var.image_inference.aspect_ratio_in_process ? local.aspect_ratio_memory : 0,
     var.image_inference.palette_in_process ? local.palette_inferrer_memory : 0,
   ])
+
+  # Read by both the find work Lambda and the inference manager.
+  image_inference_env_vars = {
+    IMAGE_ASPECT_RATIO_IN_PROCESS = tostring(var.image_inference.aspect_ratio_in_process)
+    IMAGE_PALETTE_IN_PROCESS      = tostring(var.image_inference.palette_in_process)
+    IMAGE_USE_CACHE               = tostring(var.image_inference.use_cache)
+    IMAGE_MODEL_IDENTITY          = var.image_inference.model_identity
+    IMAGE_PALETTE_ENCODER_VERSION = var.image_inference.palette_encoder_version
+  }
 }
 
 module "inference_manager_ecs_task" {
@@ -72,7 +81,7 @@ module "inference_manager_ecs_task" {
   manager_cpu    = local.manager_cpu + local.in_process_cpu
   manager_memory = local.manager_memory + local.in_process_memory
 
-  manager_env_vars = {
+  manager_env_vars = merge({
     FEATURE_INFERRER_HOST      = "localhost"
     FEATURE_INFERRER_PORT      = local.feature_inferrer_port
     PALETTE_INFERRER_HOST      = "localhost"
@@ -80,10 +89,7 @@ module "inference_manager_ecs_task" {
     ASPECT_RATIO_INFERRER_HOST = "localhost"
     ASPECT_RATIO_INFERRER_PORT = local.aspect_ratio_inferrer_port
     IMAGES_ROOT                = local.shared_storage_path
-
-    IMAGE_ASPECT_RATIO_IN_PROCESS = tostring(var.image_inference.aspect_ratio_in_process)
-    IMAGE_PALETTE_IN_PROCESS      = tostring(var.image_inference.palette_in_process)
-  }
+  }, local.image_inference_env_vars)
 
   manager_mount_points = [
     {

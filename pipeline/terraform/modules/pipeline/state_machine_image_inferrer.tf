@@ -15,12 +15,6 @@ locals {
 
   # Retry transient ECS infrastructure errors only. Application failures (e.g. a
   # poisoned-doc error) are intentionally NOT retried so they surface promptly.
-  inference_cache_env_vars = var.image_inference.use_cache ? {
-    IMAGE_USE_CACHE               = "true"
-    IMAGE_MODEL_IDENTITY          = var.image_inference.model_identity
-    IMAGE_PALETTE_ENCODER_VERSION = var.image_inference.palette_encoder_version
-  } : {}
-
   inference_ecs_retry = [
     # Placement contention: concurrent runTask calls race for instances
     # (`Insufficient CPU available`) or hit an ASG still scaling up, so retry
@@ -72,7 +66,7 @@ module "image_inferrer" {
         INDEX_DATE_INITIAL   = var.index_dates.initial
         INDEX_DATE_AUGMENTED = var.index_dates.augmented
       },
-      local.inference_cache_env_vars,
+      local.image_inference_env_vars,
     )
   }
 

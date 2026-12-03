@@ -5,7 +5,11 @@ from __future__ import annotations
 import base64
 import struct
 
+from inferrer.config import ImageInferenceConfig
 from inferrer.models import InitialImage
+
+VGG16 = "vgg16"
+PALETTE_V1 = "palette-v1"
 
 
 def encode_floats(floats: list[float]) -> str:
@@ -53,3 +57,18 @@ def initial_image_doc(canonical_id: str, location_url: str) -> dict:
 
 def make_initial_image(canonical_id: str, location_url: str) -> InitialImage:
     return InitialImage.model_validate(initial_image_doc(canonical_id, location_url))
+
+
+def inference_config(
+    aspect_ratio_in_process: bool = False,
+    palette_in_process: bool = False,
+    use_cache: bool = False,
+) -> ImageInferenceConfig:
+    """The configuration of a pipeline date that uses VGG16 and the first palette encoder."""
+    return ImageInferenceConfig(
+        aspect_ratio_in_process=aspect_ratio_in_process,
+        palette_in_process=palette_in_process,
+        use_cache=use_cache,
+        model_identity=VGG16,
+        palette_encoder_version=PALETTE_V1,
+    )
