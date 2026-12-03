@@ -38,6 +38,7 @@ dependencies = [
     "pysbd==0.3.4",
     "httpx>=0.28",
     "tzdata>=2025.2",
+    "pillow>=13.0.0",
 ]
 
 [tool.uv]

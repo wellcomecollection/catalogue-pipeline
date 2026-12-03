@@ -16,11 +16,14 @@ import os
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from pathlib import Path
 
 import structlog
 from elasticsearch import Elasticsearch
 
 from inferrer.adapters import FEATURE_VECTOR_SIZE, INFERRERS, call_inferrer
+from inferrer.aspect_ratio import aspect_ratio
+from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import (
     ImageDownloadError,
     _TransientImageDownloadError,
@@ -33,6 +36,7 @@ from inferrer.models import (
     InferenceManagerResult,
     InitialImage,
 )
+from inferrer.palette import palette
 from inferrer.reporting import InferenceReport
 from ingestor.models.augmented.image import (
     AugmentedImage,
@@ -62,6 +66,7 @@ IMAGE_PARALLELISM = int(os.environ.get("IMAGE_PARALLELISM", "10"))
 # Per-request timeout (seconds) for both image download and inferrer calls.
 REQUEST_TIMEOUT = float(os.environ.get("INFERRER_REQUEST_TIMEOUT_SECONDS", "30"))
 IMAGES_ROOT = os.environ.get("IMAGES_ROOT", "/data")
+INFERENCE_CONFIG = ImageInferenceConfig.from_env()
 
 
 class PoisonedImageError(Exception):
@@ -127,6 +132,23 @@ def _build_augmented(image: InitialImage, inferred: InferredData) -> AugmentedIm
     )
 
 
+def _infer_in_process(image_id: str, path: Path, inferrers: frozenset[str]) -> dict:
+    """Compute the named inferrers' data from the downloaded image."""
+    if not inferrers:
+        return {}
+    image_bytes = path.read_bytes()
+    result: dict = {}
+    try:
+        if "aspect_ratio" in inferrers:
+            result["aspect_ratio"] = aspect_ratio(image_bytes)
+        if "palette" in inferrers:
+            result.update(palette(image_bytes))
+    # Pillow raises OSError for a truncated image and a subclass for an unknown format.
+    except OSError as e:
+        raise PoisonedImageError(f"Image {image_id} cannot be opened") from e
+    return result
+
+
 def augment_image(image: InitialImage) -> AugmentedImage:
     """Download, infer, and assemble an augmented image.
 
@@ -137,12 +159,15 @@ def augment_image(image: InitialImage) -> AugmentedImage:
     try:
         partial: dict = {"features": [], "palette_embedding": []}
         url = file_url(path)
-        with ThreadPoolExecutor(max_workers=len(INFERRERS)) as pool:
+        in_process = INFERENCE_CONFIG.in_process_inferrers
+        sidecars = [inf for inf in INFERRERS if inf.name not in in_process]
+        with ThreadPoolExecutor(max_workers=len(sidecars)) as pool:
             for result in pool.map(
                 lambda inf: call_inferrer(inf, url, REQUEST_TIMEOUT),
-                INFERRERS,
+                sidecars,
             ):
                 partial.update(result)
+        partial.update(_infer_in_process(image.state.id(), path, in_process))
         inferred = InferredData(**partial)
         validate_inferred(image.state.id(), inferred)
         return _build_augmented(image, inferred)

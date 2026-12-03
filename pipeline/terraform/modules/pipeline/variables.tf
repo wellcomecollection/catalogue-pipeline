@@ -149,6 +149,15 @@ variable "image_inferrer_max_concurrency" {
   EOT
 }
 
+variable "image_inference" {
+  type = object({
+    aspect_ratio_in_process = optional(bool, false)
+    palette_in_process      = optional(bool, false)
+  })
+  default     = {}
+  description = "How this pipeline date infers image data. `aspect_ratio_in_process` and `palette_in_process` each make the inference manager compute that value itself, and the task then has no sidecar for it."
+}
+
 variable "elastic_vpce_security_group_id" {
   type        = string
   default     = null
