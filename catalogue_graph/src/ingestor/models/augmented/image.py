@@ -1,5 +1,7 @@
 from datetime import datetime
 
+from pydantic import AwareDatetime
+
 from ingestor.models.indexable.record import IndexableRecord
 from models.pipeline.identifier import Identified
 from models.pipeline.image_state import ImageState
@@ -26,6 +28,8 @@ class AugmentedImageState(ImageState):
     augmented_time: str | None = None
     # Hash of the thumbnail bytes the data was inferred from.
     thumbnail_sha256: str | None = None
+    # When the data was inferred. A copy from the inference cache keeps it.
+    inferred_time: AwareDatetime | None = None
 
 
 class BaseImage(SerialisableModel):
