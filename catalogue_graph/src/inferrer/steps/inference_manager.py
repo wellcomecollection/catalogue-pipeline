@@ -16,7 +16,6 @@ import os
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from pathlib import Path
 
 import structlog
 from elasticsearch import Elasticsearch
@@ -30,6 +29,7 @@ from inferrer.image_downloader import (
     delete_image,
     download_image,
     file_url,
+    save_image,
 )
 from inferrer.models import (
     InferenceManagerEvent,
@@ -132,12 +132,9 @@ def _build_augmented(image: InitialImage, inferred: InferredData) -> AugmentedIm
     )
 
 
-def _infer_in_process(image_id: str, path: Path) -> dict:
+def _infer_in_process(image_id: str, image_bytes: bytes) -> dict:
     """Compute the data of the inferrers the manager runs itself from the downloaded image."""
     config = INFERENCE_CONFIG
-    if not config.aspect_ratio_in_process and not config.palette_in_process:
-        return {}
-    image_bytes = path.read_bytes()
     result: dict = {}
     try:
         if config.aspect_ratio_in_process:
@@ -156,7 +153,8 @@ def augment_image(image: InitialImage) -> AugmentedImage:
     Raises if the image cannot be downloaded, any inferrer fails to respond, or
     the result would be a poisoned doc. The downloaded file is always cleaned up.
     """
-    path = download_image(image, IMAGES_ROOT, REQUEST_TIMEOUT)
+    image_bytes = download_image(image, REQUEST_TIMEOUT)
+    path = save_image(image, image_bytes, IMAGES_ROOT)
     try:
         partial: dict = {"features": [], "palette_embedding": []}
         url = file_url(path)
@@ -167,7 +165,7 @@ def augment_image(image: InitialImage) -> AugmentedImage:
                 sidecars,
             ):
                 partial.update(result)
-        partial.update(_infer_in_process(image.state.id(), path))
+        partial.update(_infer_in_process(image.state.id(), image_bytes))
         inferred = InferredData(**partial)
         validate_inferred(image.state.id(), inferred)
         return _build_augmented(image, inferred)

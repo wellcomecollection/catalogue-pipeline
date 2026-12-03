@@ -12,6 +12,7 @@ from inferrer.image_downloader import (
     file_url,
     get_image_url,
     local_image_path,
+    save_image,
 )
 from inferrer.models import InitialImage
 from tests.inferrer.factories import initial_image_doc, make_initial_image
@@ -56,15 +57,17 @@ def test_get_image_url_none_when_no_iiif_location() -> None:
     assert get_image_url(image) is None
 
 
-def test_download_then_delete_cleans_up_directory(tmp_path: Path) -> None:
+def test_save_then_delete_cleans_up_directory(tmp_path: Path) -> None:
     image = make_initial_image("imgA", "http://iiif.test/image/imgA/info.json")
     thumbnail_url = "http://iiif.test/image/imgA/full/!400,400/0/default.jpg"
     MockRequest.mock_response(
         method="GET", url=thumbnail_url, content_bytes=b"jpeg-bytes"
     )
 
-    path = download_image(image, str(tmp_path), timeout=5)
+    content = download_image(image, timeout=5)
+    path = save_image(image, content, str(tmp_path))
 
+    assert content == b"jpeg-bytes"
     assert path == local_image_path(image, str(tmp_path))
     assert path.read_bytes() == b"jpeg-bytes"
     assert file_url(path).startswith("file://")
@@ -81,7 +84,7 @@ def test_download_raises_without_iiif_location(tmp_path: Path) -> None:
     doc["locations"][0]["locationType"] = {"id": "online-resource"}
     image = InitialImage.model_validate(doc)
     with pytest.raises(ImageDownloadError):
-        download_image(image, str(tmp_path), timeout=5)
+        download_image(image, timeout=5)
 
 
 def test_download_retries_transient_status_then_succeeds(
@@ -92,9 +95,7 @@ def test_download_retries_transient_status_then_succeeds(
         monkeypatch, [MockResponse(502), MockResponse(200, content=b"jpeg-bytes")]
     )
 
-    path = download_image(image, str(tmp_path), timeout=5)
-
-    assert path.read_bytes() == b"jpeg-bytes"
+    assert download_image(image, timeout=5) == b"jpeg-bytes"
     assert state["calls"] == 2
 
 
@@ -107,9 +108,7 @@ def test_download_retries_connection_error_then_succeeds(
         [requests.exceptions.ConnectionError("boom"), MockResponse(200, content=b"ok")],
     )
 
-    path = download_image(image, str(tmp_path), timeout=5)
-
-    assert path.read_bytes() == b"ok"
+    assert download_image(image, timeout=5) == b"ok"
     assert state["calls"] == 2
 
 
@@ -120,7 +119,7 @@ def test_download_does_not_retry_an_empty_200_body(
     state = _patch_get_sequence(monkeypatch, [MockResponse(200, content=b"")])
 
     with pytest.raises(ImageDownloadError, match="empty body") as excinfo:
-        download_image(image, str(tmp_path), timeout=5)
+        download_image(image, timeout=5)
 
     # One attempt only: CloudFront would serve the same cached body to a retry.
     assert state["calls"] == 1
@@ -138,7 +137,7 @@ def test_download_raises_after_exhausting_transient_retries(
     # After the retries are exhausted, `backoff` re-raises the last transient
     # error (a `_TransientImageDownloadError`, which is an `ImageDownloadError`).
     with pytest.raises(ImageDownloadError, match="status 503"):
-        download_image(image, str(tmp_path), timeout=5)
+        download_image(image, timeout=5)
     assert state["calls"] == 3
 
 
@@ -149,5 +148,5 @@ def test_download_does_not_retry_permanent_status(
     state = _patch_get_sequence(monkeypatch, [MockResponse(404)])
 
     with pytest.raises(ImageDownloadError, match="status 404"):
-        download_image(image, str(tmp_path), timeout=5)
+        download_image(image, timeout=5)
     assert state["calls"] == 1
