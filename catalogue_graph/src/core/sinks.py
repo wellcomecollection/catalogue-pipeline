@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
+from uuid import uuid4
 
 import backoff
 import pyarrow as pa
@@ -18,6 +19,7 @@ from pyiceberg.io.pyarrow import schema_to_pyarrow
 from pyiceberg.table import Table as IcebergTable
 
 from core.document import Document
+from utils.aws import table_to_s3_parquet
 from utils.elasticsearch import index_es_batch, is_version_conflict
 
 logger = structlog.get_logger(__name__)
@@ -98,13 +100,45 @@ class IcebergSink(Sink):
         return WriteResult(accepted=list(documents))
 
     def _append(self, documents: list[Document]) -> None:
-        written = datetime.now(UTC)
-        rows = pa.Table.from_pylist(
-            [self.to_row(document, written) for document in documents],
-            schema=schema_to_pyarrow(self.table.schema()),
-        )
+        schema = schema_to_pyarrow(self.table.schema())
+        rows = _rows(documents, self.to_row, schema)
         _commit(self.table, rows)
         logger.info("Appended to Iceberg", rows=rows.num_rows)
+
+
+class S3ParquetSink(Sink):
+    """Writes the rows of each batch, built by `to_row`, to a new Parquet file under
+    an S3 prefix. A failed write raises."""
+
+    def __init__(
+        self,
+        s3_prefix: str,
+        schema: pa.Schema,
+        to_row: Callable[[Document, datetime], dict],
+    ):
+        self.s3_prefix = s3_prefix.rstrip("/")
+        self.schema = schema
+        self.to_row = to_row
+
+    def write(self, documents: list[Document]) -> WriteResult:
+        if not documents:
+            return WriteResult()
+        rows = _rows(documents, self.to_row, self.schema)
+        s3_uri = f"{self.s3_prefix}/{uuid4()}.parquet"
+        table_to_s3_parquet(rows, s3_uri)
+        logger.info("Wrote Parquet to S3", rows=rows.num_rows, s3_uri=s3_uri)
+        return WriteResult(accepted=list(documents))
+
+
+def _rows(
+    documents: list[Document],
+    to_row: Callable[[Document, datetime], dict],
+    schema: pa.Schema,
+) -> pa.Table:
+    written = datetime.now(UTC)
+    return pa.Table.from_pylist(
+        [to_row(document, written) for document in documents], schema=schema
+    )
 
 
 def _on_commit_backoff(backoff_details: Any) -> None:

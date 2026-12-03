@@ -39,3 +39,13 @@ class ImagesInitialThumbnailSource(ImagesInitialSource):
         for location in hit["_source"]["locations"]:
             locations.append(DigitalLocation.model_validate(location))
         return hit["_id"], thumbnail_url_of(locations)
+
+
+class ImagesInitialDocumentSource(ImagesInitialSource):
+    """Streams the same images, each as its whole document."""
+
+    fetch_source = True
+
+    def item(self, hit: dict) -> dict:
+        source: dict = hit["_source"]
+        return source

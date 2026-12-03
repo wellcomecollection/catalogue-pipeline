@@ -6,13 +6,14 @@ from utils.reporting import PipelineMetric, PipelineReport
 
 
 class InferenceReport(PipelineReport):
-    """CloudWatch metrics for an inference task; download_failure_count is alarmed."""
+    """CloudWatch metrics for an inference task. download_failure_count is alarmed."""
 
     label: ClassVar[str] = "inference_manager"
 
     pipeline_date: str
     augmented_count: int
     download_failure_count: int
+    failure_count: int = 0
 
     # Metrics only; per-task S3 reports would be noise at partition granularity.
     publish_to_s3: bool = Field(default=False, exclude=True)
@@ -36,6 +37,7 @@ class InferenceReport(PipelineReport):
             PipelineMetric(
                 name="download_failure_count", value=self.download_failure_count
             ),
+            PipelineMetric(name="failure_count", value=self.failure_count),
         ]
 
 
