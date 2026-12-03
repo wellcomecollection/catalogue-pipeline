@@ -15,12 +15,11 @@ object MetsLocation {
     license: Option[License],
     accessStatus: Option[AccessStatus],
     accessConditionUsage: Option[String],
-    locationPrefix: String,
     createdDate: Option[String]
   ): DigitalLocation =
     DigitalLocation(
       url =
-        s"https://iiif.wellcomecollection.org/presentation/$locationPrefix$recordIdentifier",
+        s"https://iiif.wellcomecollection.org/presentation/$recordIdentifier",
       locationType = LocationType.IIIFPresentationAPI,
       license = license,
       createdDate = createdDate,
