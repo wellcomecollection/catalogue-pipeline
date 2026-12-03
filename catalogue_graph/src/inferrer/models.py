@@ -81,7 +81,7 @@ class FindWorkEvent(BaseFindWorkEvent):
 
 
 class InferenceManagerResult(BaseModel):
-    # All-or-nothing except permanently undownloadable assets, which are
+    # Only returned when no image failed. A permanently undownloadable asset is
     # skipped and counted, so processed = augmented + download_failure_count.
     processed: int
     augmented: int

@@ -48,6 +48,8 @@ def _error(exception: Exception | dict, stage: str, row_id: str) -> Transformati
 class BatchTransformer(BaseTransformer):
     """Transforms a source's records into documents in batches and writes each batch to sinks."""
 
+    batch_size = BATCH_SIZE
+
     def __init__(self) -> None:
         super().__init__()
         self._errors: list[TransformationError] = []
@@ -70,7 +72,7 @@ class BatchTransformer(BaseTransformer):
         a `stream_raw` method.
         """
         raw_works = self.source.stream_raw()
-        for raw_batch in batched(raw_works, BATCH_SIZE):
+        for raw_batch in batched(raw_works, self.batch_size):
             transformed_batch = list(self.transform(raw_batch))
             logger.info(
                 "Transformed batch",
