@@ -338,6 +338,18 @@ class TestReader:
         assert rows["img00002"]["features"] == [0.5] * 8
         assert bucket["img00001"]["features"] == [0.25] * 8
 
+    def test_reads_the_keys_of_the_given_images_only(
+        self, features_table: IcebergTable
+    ) -> None:
+        _append_rows(
+            features_table, _features_row("img00001"), _features_row("img00002")
+        )
+        reader = CacheReader(features_table, FEATURES_VERSION_COLUMN, VGG16)
+
+        keys = reader.read_keys(["img00001", "img00003"])
+
+        assert keys["id"].to_list() == ["img00001"]
+
     def test_newer_inference_wins_over_an_older_one_written_later(
         self, features_table: IcebergTable
     ) -> None:
