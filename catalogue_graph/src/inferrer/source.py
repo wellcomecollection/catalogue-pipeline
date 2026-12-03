@@ -1,9 +1,7 @@
-from collections.abc import Iterator
-
 from elasticsearch import Elasticsearch
 
 import config
-from core.source import ElasticIdsSource, may_have_matches
+from core.source import ElasticIdsSource
 from inferrer.image_downloader import thumbnail_url_of
 from models.events import BasePipelineEvent
 from models.pipeline.location import DigitalLocation
@@ -35,12 +33,6 @@ class ImagesInitialThumbnailSource(ImagesInitialSource):
     def __init__(self, event: BasePipelineEvent, es_client: Elasticsearch):
         super().__init__(event, es_client)
         self.fields = ["locations"]
-
-    def stream_thumbnail_urls(self) -> Iterator[tuple[str, str | None]]:
-        if not may_have_matches(self.es_client, self.index_name, self.query):
-            return
-
-        yield from self.stream_raw()
 
     def item(self, hit: dict) -> tuple[str, str | None]:
         locations = []

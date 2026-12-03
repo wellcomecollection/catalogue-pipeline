@@ -136,7 +136,7 @@ def handler(
     copy_partitions: list[CopyFromCacheEvent] = []
     if inference_config.use_cache:
         thumbnail_source = ImagesInitialThumbnailSource(event, es_client)
-        thumbnail_urls = dict(thumbnail_source.stream_thumbnail_urls())
+        thumbnail_urls = dict(thumbnail_source.stream_raw())
         ids, copy_partitions = _split_by_cache(
             event, thumbnail_urls, inference_config, use_rest_api_table
         )

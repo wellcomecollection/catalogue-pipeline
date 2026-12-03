@@ -231,13 +231,13 @@ class ElasticIdsSource(ElasticSource):
 
     def stream_ids(self) -> Iterator[str]:
         """The WorkSource interface: the _ids in scope."""
+        yield from self.stream_raw()
+
+    def stream_raw(self) -> Generator[Any]:
         # One count instead of a PIT and a sliced scan when there's nothing in scope
         if not may_have_matches(self.es_client, self.index_name, self.query):
             return
 
-        yield from self.stream_raw()
-
-    def stream_raw(self) -> Generator[Any]:
         # Opened here rather than on construction, and closed after, as it's never passed on
         owns_pit = self.pit_id is None
         if self.pit_id is None:
