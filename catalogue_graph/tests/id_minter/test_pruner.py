@@ -16,7 +16,7 @@ from pyiceberg.table import Table as IcebergTable
 
 import id_minter.pruner as pruner
 from adapters.utils.iceberg import LocalIcebergTableConfig, get_local_table
-from adapters.utils.iceberg_lookup import IcebergTableLookup
+from adapters.utils.iceberg_lookup import IcebergSnapshotReader
 from id_minter.pruner import COMMIT_BACKOFF_MAX_TIME, prune
 from id_minter.reporting import PrunerReport
 from id_minter.schemata import (
@@ -141,12 +141,11 @@ class TestPrune:
             table.refresh()
             snapshot = table.current_snapshot()
             assert snapshot is not None
-            lookup = IcebergTableLookup.for_snapshot(
-                table, key="id", snapshot_id=snapshot.snapshot_id
-            )
-            documents = lookup.fetch(
-                ids,
+            documents = IcebergSnapshotReader(
+                table, "id", snapshot.snapshot_id
+            ).read_rows(
                 columns=("id", "content"),
+                keys=ids,
                 latest_by=WORKS_IDENTIFIED_CURRENT_ROW_ORDER,
             )
             return (
