@@ -6,6 +6,7 @@ import os
 
 from adapters.extractors.oai_pmh.runtime import OAIPMHAdapterConfig
 from adapters.utils.iceberg import (
+    IcebergTableBuilder,
     LocalIcebergTableConfig,
     RestApiIcebergTableConfig,
 )
@@ -178,6 +179,9 @@ INVENTORY_LOCAL_ICEBERG_CONFIG = LocalIcebergTableConfig(
     iceberg_schema=ADAPTER_STORE_ICEBERG_SCHEMA,
     sort_order=ADAPTER_STORE_SORT_ORDER,
     db_name=LOCAL_DB_NAME,
+)
+INVENTORY_TABLE = IcebergTableBuilder(
+    local=INVENTORY_LOCAL_ICEBERG_CONFIG, rest_api=INVENTORY_REST_API_ICEBERG_CONFIG
 )
 
 

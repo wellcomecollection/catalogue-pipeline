@@ -16,6 +16,9 @@ from inferrer.adapters import (
 ENVIRONMENT_VARIABLES = {
     "aspect_ratio_in_process": "IMAGE_ASPECT_RATIO_IN_PROCESS",
     "palette_in_process": "IMAGE_PALETTE_IN_PROCESS",
+    "use_cache": "IMAGE_USE_CACHE",
+    "model_identity": "IMAGE_MODEL_IDENTITY",
+    "palette_encoder_version": "IMAGE_PALETTE_ENCODER_VERSION",
 }
 
 
@@ -24,6 +27,12 @@ class ImageInferenceConfig(BaseModel):
 
     aspect_ratio_in_process: bool = False
     palette_in_process: bool = False
+
+    use_cache: bool = False
+    # The feature model and the palette encoder this pipeline date uses.
+    # The defaults are those of the pipeline dates that set neither.
+    model_identity: str = "vgg16"
+    palette_encoder_version: str = "palette-v1"
 
     @property
     def sidecars(self) -> list[Inferrer]:

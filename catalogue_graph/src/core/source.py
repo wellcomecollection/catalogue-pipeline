@@ -180,11 +180,15 @@ class ElasticSource(BaseSource):
         search_after = None
         while hits := self.search(slice_index, search_after):
             for hit in hits:
-                queue.put(hit["_source"])
+                queue.put(self.item(hit))
 
             search_after = hits[-1]["sort"]
 
         queue.put(None)
+
+    def item(self, hit: dict) -> Any:
+        """The item streamed for one search hit."""
+        return hit["_source"]
 
     def run_worker(self, slice_index: int, queue: Queue) -> None:
         def worker() -> None:
@@ -227,13 +231,13 @@ class ElasticIdsSource(ElasticSource):
 
     def stream_ids(self) -> Iterator[str]:
         """The WorkSource interface: the _ids in scope."""
+        yield from self.stream_raw()
+
+    def stream_raw(self) -> Generator[Any]:
         # One count instead of a PIT and a sliced scan when there's nothing in scope
         if not may_have_matches(self.es_client, self.index_name, self.query):
             return
 
-        yield from self.stream_raw()
-
-    def stream_raw(self) -> Generator[Any]:
         # Opened here rather than on construction, and closed after, as it's never passed on
         owns_pit = self.pit_id is None
         if self.pit_id is None:
@@ -252,12 +256,5 @@ class ElasticIdsSource(ElasticSource):
             logger.warning("Could not close point in time", error=str(e))
         self.pit_id = None
 
-    def worker_target(self, slice_index: int, queue: Queue) -> None:
-        search_after = None
-        while hits := self.search(slice_index, search_after):
-            for hit in hits:
-                queue.put(hit["_id"])
-
-            search_after = hits[-1]["sort"]
-
-        queue.put(None)
+    def item(self, hit: dict) -> Any:
+        return hit["_id"]

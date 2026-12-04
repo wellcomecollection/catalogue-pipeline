@@ -13,14 +13,19 @@ rather than maintaining a parallel write model here.
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
+
 from pydantic import BaseModel
 
 import config
 from ingestor.models.augmented.image import BaseImage
 from models.events import BasePipelineEvent
 from models.find_work import FindWorkEvent as BaseFindWorkEvent
+from models.find_work import FindWorkRefsResult as BaseFindWorkRefsResult
+from models.find_work import PartitionRef
 
 DEFAULT_PARTITION_SIZE = 300
+DEFAULT_COPY_PARTITION_SIZE = 2000
 
 
 # --- Read model: a document from the `images-initial` index ---------------- #
@@ -42,14 +47,31 @@ class InferenceManagerEvent(BasePipelineEvent):
     """
 
 
+class CacheSnapshotIds(BaseModel):
+    """A snapshot of each inference cache table."""
+
+    features: int
+    image_properties: int
+
+
+class CopyFromCacheEvent(BasePipelineEvent):
+    cache_snapshot_ids: CacheSnapshotIds
+
+
 class FindWorkEvent(BaseFindWorkEvent):
     """Input for the work-discovery step: a time window (or ids/full)."""
 
     partition_size: int = DEFAULT_PARTITION_SIZE
+    copy_partition_size: int = DEFAULT_COPY_PARTITION_SIZE
 
     @property
     def s3_service_prefix_parts(self) -> list[str]:
         return [config.INFERRER_S3_PREFIX, "find_work"]
+
+    def copy_partition_s3_uri(self, index: int) -> str:
+        bucket = config.CATALOGUE_GRAPH_S3_BUCKET
+        prefix = PurePosixPath(*self.s3_prefix_parts)
+        return f"s3://{bucket}/{prefix}/copy-partition-{index}.json"
 
 
 # --- Step results ---------------------------------------------------------- #
@@ -64,4 +86,11 @@ class InferenceManagerResult(BaseModel):
 
 
 class FindWorkResult(BaseModel):
+    # Images to infer. With the cache in use, these are the cache misses.
     partitions: list[InferenceManagerEvent]
+    # Images whose inferred data is copied from the cache.
+    copy_partitions: list[CopyFromCacheEvent] = []
+
+
+class FindWorkRefsResult(BaseFindWorkRefsResult):
+    copy_partitions: list[PartitionRef] = []

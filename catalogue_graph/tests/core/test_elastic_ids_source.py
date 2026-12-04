@@ -56,6 +56,16 @@ def test_empty_scope_is_one_count_and_no_pit_or_search() -> None:
     client.search.assert_not_called()
 
 
+def test_stream_raw_of_an_empty_scope_is_one_count_and_no_pit_or_search() -> None:
+    client = _client_with_hits([])
+
+    assert list(_source(client).stream_raw()) == []
+
+    client.count.assert_called_once()
+    client.open_point_in_time.assert_not_called()
+    client.search.assert_not_called()
+
+
 def test_partial_empty_count_still_scans() -> None:
     client = _client_with_hits([], failed_shards=1)
 

@@ -37,3 +37,34 @@ class InferenceReport(PipelineReport):
                 name="download_failure_count", value=self.download_failure_count
             ),
         ]
+
+
+class FindWorkCacheReport(PipelineReport):
+    """CloudWatch metrics for how a find-work run split its images by the inference cache."""
+
+    label: ClassVar[str] = "inference_find_work"
+
+    pipeline_date: str
+    cache_hit_count: int
+    cache_miss_count: int
+
+    publish_to_s3: bool = Field(default=False, exclude=True)
+
+    @property
+    def publish_to_cloudwatch(self) -> bool:
+        return self.pipeline_date != "dev"
+
+    @property
+    def metric_namespace(self) -> str:
+        return "catalogue_graph_pipeline"
+
+    @property
+    def metric_dimensions(self) -> dict:
+        return {"pipeline_date": self.pipeline_date}
+
+    @property
+    def metrics(self) -> list[PipelineMetric]:
+        return [
+            PipelineMetric(name="cache_hit_count", value=self.cache_hit_count),
+            PipelineMetric(name="cache_miss_count", value=self.cache_miss_count),
+        ]

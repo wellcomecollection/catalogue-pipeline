@@ -14,7 +14,7 @@ import structlog
 from pydantic import BaseModel, Field, model_validator
 
 from adapters.extractors.ebsco import config as ebsco_config
-from adapters.extractors.ebsco import helpers as ebsco_helpers
+from adapters.extractors.ebsco.config import ADAPTER_TABLE as EBSCO_ADAPTER_TABLE
 from adapters.extractors.oai_pmh.axiell import config as axiell_config
 from adapters.extractors.oai_pmh.axiell.runtime import AXIELL_CONFIG
 from adapters.extractors.oai_pmh.folio import config as folio_config
@@ -115,7 +115,7 @@ CONFIG_BY_TYPE: dict[TransformerType, AdapterConfig] = {
 
 ADAPTER_TABLE_BUILDER_BY_TYPE: dict[TransformerType, Callable] = {
     "axiell": AXIELL_CONFIG.build_adapter_table,
-    "ebsco": ebsco_helpers.build_adapter_table,
+    "ebsco": EBSCO_ADAPTER_TABLE.get_table,
     "folio": FOLIO_CONFIG.build_adapter_table,
 }
 

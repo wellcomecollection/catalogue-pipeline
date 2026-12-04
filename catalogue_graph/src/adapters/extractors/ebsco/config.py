@@ -4,6 +4,7 @@ from pydantic import ConfigDict
 
 from adapters.models.config import AdapterConfig
 from adapters.utils.iceberg import (
+    IcebergTableBuilder,
     LocalIcebergTableConfig,
     RestApiIcebergTableConfig,
 )
@@ -48,6 +49,10 @@ LOCAL_ICEBERG_CONFIG = LocalIcebergTableConfig(
     iceberg_schema=ADAPTER_STORE_ICEBERG_SCHEMA,
     sort_order=ADAPTER_STORE_SORT_ORDER,
     db_name=os.getenv("LOCAL_DB_NAME", "catalog"),
+)
+
+ADAPTER_TABLE = IcebergTableBuilder(
+    local=LOCAL_ICEBERG_CONFIG, rest_api=REST_API_ICEBERG_CONFIG
 )
 
 

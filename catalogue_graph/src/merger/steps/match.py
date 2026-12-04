@@ -6,7 +6,7 @@ import polars as pl
 import structlog
 from pyiceberg.exceptions import NoSuchTableError
 
-from id_minter.iceberg import get_works_identified_table
+from id_minter.iceberg import WORKS_IDENTIFIED_TABLE
 from merger.components import (
     COMPONENTS_SCHEMA,
     assign_groups,
@@ -34,7 +34,7 @@ def handler(
     # A new pipeline has no table, then a table with no snapshot, until the id
     # minter first writes.
     try:
-        table = get_works_identified_table(use_rest_api_table)
+        table = WORKS_IDENTIFIED_TABLE.get_table(use_rest_api_table)
     except NoSuchTableError:
         # Matching nothing here would empty the baseline of a pipeline that has one.
         if not previous.is_empty():
