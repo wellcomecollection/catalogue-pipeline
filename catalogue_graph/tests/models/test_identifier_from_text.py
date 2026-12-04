@@ -58,3 +58,36 @@ def test_identifier_from_text_specific_long_truncation_example() -> None:
         "official explanatory leaflets, treasury regulations for the joint committee, tables of reserve values and voluntary contributions,"
     )
     assert ident.source_identifier.value == expected
+
+
+def test_identifier_from_text_hashes_a_label_with_no_ascii_characters() -> None:
+    # Mirrors the Scala test, so both transformers derive the same value.
+    ident = Identifiable.identifier_from_text("測試名字", ontology_type="Person")
+    assert (
+        ident.source_identifier.value
+        == "sha256:24210cee602f64215ab88cd90366fb781bb0659b47074359994958336a5a1fea"
+    )
+
+
+def test_identifier_from_text_keeps_non_ascii_labels_distinct() -> None:
+    first = Identifiable.identifier_from_text("測試名字", ontology_type="Person")
+    second = Identifiable.identifier_from_text("أسماء تجريبية", ontology_type="Person")
+    assert first.source_identifier.value != second.source_identifier.value
+    assert second.source_identifier.value.isascii()
+
+
+def test_identifier_from_text_hash_ignores_unicode_composition() -> None:
+    composed = "أسماء"
+    decomposed = "أسماء"
+    assert (
+        Identifiable.identifier_from_text(composed, "Person").source_identifier.value
+        == Identifiable.identifier_from_text(
+            decomposed, "Person"
+        ).source_identifier.value
+    )
+
+
+def test_identifier_from_text_blank_label_is_not_hashed() -> None:
+    for label in ["", "   ", "."]:
+        ident = Identifiable.identifier_from_text(label, ontology_type="Person")
+        assert not ident.source_identifier.value.startswith("sha256:")

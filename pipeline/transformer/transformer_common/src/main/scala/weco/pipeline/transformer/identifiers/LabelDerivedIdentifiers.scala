@@ -7,6 +7,8 @@ import weco.catalogue.internal_model.identifiers.{
 }
 import weco.pipeline.transformer.text.TextNormalisation._
 
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.text.Normalizer
 
 trait LabelDerivedIdentifiers {
@@ -26,13 +28,22 @@ trait LabelDerivedIdentifiers {
     label: String,
     ontologyType: String
   ): IdState.Identifiable = {
-    val normalizedLabel = Normalizer
+    val decomposedLabel = Normalizer
       .normalize(
         label.trimTrailingPeriod.trim.toLowerCase,
         Normalizer.Form.NFKD
       )
-      .replaceAll("[^\\p{ASCII}]", "")
       .trim
+
+    val asciiLabel = decomposedLabel.replaceAll("[^\\p{ASCII}]", "").trim
+
+    // A label with no ASCII characters would fold to the empty string and share
+    // an identifier with every other such label, so it is hashed instead.
+    // The hash keeps the value ASCII, which the ID minter database requires.
+    val normalizedLabel =
+      if (asciiLabel.isEmpty && decomposedLabel.nonEmpty)
+        "sha256:" + sha256Hex(decomposedLabel)
+      else asciiLabel
 
     // We have a handful of works that need label-derived identifiers which are
     // longer than the 'SourceId' column in the ID minter database.
@@ -54,4 +65,11 @@ trait LabelDerivedIdentifiers {
       )
     )
   }
+
+  private def sha256Hex(text: String): String =
+    MessageDigest
+      .getInstance("SHA-256")
+      .digest(text.getBytes(StandardCharsets.UTF_8))
+      .map("%02x".format(_))
+      .mkString
 }

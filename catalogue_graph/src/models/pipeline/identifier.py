@@ -1,3 +1,4 @@
+import hashlib
 import unicodedata
 from collections.abc import Generator
 from typing import Literal
@@ -57,6 +58,8 @@ class Identifiable(Identifiers):
         3. Lowercase the string.
         4. Unicode normalize (NFKD) then drop all non-ASCII code points.
         5. Trim again (in case normalization introduced spacing changes).
+           If nothing is left of a non-blank label, use a SHA-256 of the
+           NFKD form instead, so labels with no ASCII characters stay distinct.
         6. Truncate to 255 characters (DB column width parity).
         7. Return an Identifiable with identifier_type 'label-derived'.
         """
@@ -66,10 +69,14 @@ class Identifiable(Identifiers):
         # Step 3
         working = working.lower()
         # Step 4: normalize & remove non-ascii
-        normalized = unicodedata.normalize("NFKD", working)
+        normalized = unicodedata.normalize("NFKD", working).strip()
         ascii_only = "".join(ch for ch in normalized if ord(ch) < 128)
         # Step 5
         ascii_only = ascii_only.strip()
+        if not ascii_only and normalized:
+            # Hashed rather than kept as-is: the id-minter database needs ASCII values.
+            digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+            ascii_only = f"sha256:{digest}"
         # Step 6
         truncated = ascii_only[:255].strip()
 
