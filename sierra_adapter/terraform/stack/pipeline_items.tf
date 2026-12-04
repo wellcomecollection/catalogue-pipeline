@@ -8,6 +8,9 @@ module "items_reader_new" {
   reader_bucket          = aws_s3_bucket.sierra_adapter.id
   namespace              = local.namespace_hyphen
   lambda_error_alarm_arn = var.lambda_error_alarm_arn
+
+  subnet_ids         = var.private_subnets
+  security_group_ids = [var.egress_security_group_id]
 }
 
 module "item_linker" {

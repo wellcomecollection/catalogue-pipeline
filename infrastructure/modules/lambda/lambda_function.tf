@@ -19,6 +19,8 @@ module "lambda_function" {
 
   memory_size = var.memory_size
 
+  vpc_config = var.vpc_config
+
   dead_letter_config = {
     target_arn = aws_sqs_queue.lambda_dlq.arn
   }

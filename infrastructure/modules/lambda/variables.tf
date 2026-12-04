@@ -54,3 +54,12 @@ variable "runtime" {
   default = "python3.9"
   type    = string
 }
+
+variable "vpc_config" {
+  description = "Subnets and security groups to run the Lambda in, for a fixed egress address"
+  type = object({
+    subnet_ids         = set(string)
+    security_group_ids = set(string)
+  })
+  default = null
+}
