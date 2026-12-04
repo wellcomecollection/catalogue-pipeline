@@ -29,6 +29,12 @@ module "lambda" {
 
   # Runs at the 128 MB default regularly stalled until timeout (catalogue-pipeline#3925)
   memory_size = 256
+
+  # Calls Sierra through the adapter VPC's NAT so it has a fixed address to allow-list
+  vpc_config = {
+    subnet_ids         = var.subnet_ids
+    security_group_ids = var.security_group_ids
+  }
 }
 
 resource "aws_lambda_permission" "allow_sns_trigger" {
