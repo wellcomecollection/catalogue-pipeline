@@ -107,20 +107,13 @@ def _build_augmented(
 ) -> AugmentedImage:
     now = datetime.now(UTC)
     state = AugmentedImageState(
-        canonical_id=image.state.canonical_id,
-        source_identifier=image.state.source_identifier,
+        **dict(image.state),
         inferred_data=inferred,
         augmented_time=convert_datetime_to_utc_iso(now),
         thumbnail_sha256=thumbnail_sha256,
         inferred_time=now,
     )
-    return AugmentedImage(
-        state=state,
-        source=image.source,
-        locations=image.locations,
-        version=image.version,
-        modified_time=image.modified_time,
-    )
+    return AugmentedImage(**{**dict(image), "state": state})
 
 
 def _infer_in_process(image_id: str, image_bytes: bytes) -> dict:
@@ -197,6 +190,10 @@ def handler(
     with ThreadPoolExecutor(max_workers=IMAGE_PARALLELISM) as pool:
         transformer = ImageInferenceTransformer(source, pool, augment_image)
         result = transformer.stream_to_many(*sinks)[0]
+
+    missing_ids = sorted(set(event.ids) - transformer.processed_ids)
+    if missing_ids:
+        logger.warning("Initial images not found", image_ids=missing_ids)
 
     report = InferenceReport(
         pipeline_date=event.pipeline_date,

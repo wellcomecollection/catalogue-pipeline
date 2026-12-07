@@ -20,7 +20,7 @@ class ImagesInitialSource(ElasticIdsSource):
                 "indexed_at", fallback_field_name="modifiedTime"
             ),
             batch_size=config.ES_SOURCE_BATCH_SIZE,
-            slice_count=config.ES_SOURCE_SLICE_COUNT,
+            slice_count=event.slice_count,
             parallelism=config.ES_SOURCE_PARALLELISM,
         )
 

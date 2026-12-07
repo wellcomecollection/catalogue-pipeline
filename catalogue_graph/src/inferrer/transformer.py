@@ -48,12 +48,16 @@ class ImageInferenceTransformer(BatchTransformer):
         self.source = source
         self.pool = pool
         self.augment = augment
-        self.processed_count = 0
+        self.processed_ids: set[str] = set()
         self.download_failure_count = 0
+
+    @property
+    def processed_count(self) -> int:
+        return len(self.processed_ids)
 
     def transform(self, raw_nodes: Iterable[dict]) -> Generator[Document]:
         raw_images = list(raw_nodes)
-        self.processed_count += len(raw_images)
+        self.processed_ids.update(raw["state"]["canonicalId"] for raw in raw_images)
         futures = [self.pool.submit(self._augment, raw) for raw in raw_images]
         for raw_image, future in zip(raw_images, futures, strict=True):
             image_id = raw_image["state"]["canonicalId"]

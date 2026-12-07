@@ -1,5 +1,6 @@
 """Tests for how the image inference transformer augments, batches and reports images."""
 
+import threading
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -160,6 +161,22 @@ class TestOutcomes:
         assert sink.batches == [["a"]]
         assert [(e.row_id, e.stage) for e in result.errors] == [("invalid", "augment")]
 
+    def test_the_images_of_a_batch_are_augmented_concurrently(self) -> None:
+        # Each call waits for the other to start, so augmenting one at a time times out.
+        both_started = threading.Barrier(2, timeout=5)
+
+        def augment(image: InitialImage) -> AugmentedImage:
+            both_started.wait()
+            return make_augmented_image(image.state.canonical_id)
+
+        sink = _BatchSink()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            source = _ListSource(_documents("a", "b"))
+            result = ImageInferenceTransformer(source, pool, augment).stream_to(sink)
+
+        assert result.errors == []
+        assert sink.batches == [["a", "b"]]
+
     def test_every_image_is_accounted_for(self) -> None:
         failures: dict[str, Exception] = {
             "gone1": PermanentImageDownloadError("status 404"),
@@ -205,6 +222,18 @@ class TestBatches:
         assert [e.row_id for e in result.errors] == ["bad"]
         assert transformer.processed_count == 5
 
+    def test_a_failure_in_the_last_batch_keeps_the_batches_before_it(self) -> None:
+        failures: dict[str, Exception] = {"bad": ValueError("poisoned")}
+
+        transformer, sink, result = _run(
+            _documents("a", "b", "c", "d", "bad"), failures
+        )
+
+        assert sink.batches == [["a", "b"], ["c", "d"], []]
+        assert result.accepted_ids == ["a", "b", "c", "d"]
+        assert [e.row_id for e in result.errors] == ["bad"]
+        assert transformer.processed_count == 5
+
     def test_a_batch_in_which_every_image_fails_writes_no_documents(self) -> None:
         failures: dict[str, Exception] = {
             "bad1": ValueError("poisoned"),
@@ -217,3 +246,7 @@ class TestBatches:
         assert result.accepted_ids == ["a"]
         assert [e.row_id for e in result.errors] == ["bad1"]
         assert transformer.download_failure_count == 1
+
+
+def test_inference_batches_hold_fifty_images() -> None:
+    assert ImageInferenceTransformer.batch_size == 50

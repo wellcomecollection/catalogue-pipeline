@@ -28,8 +28,7 @@ logger = structlog.get_logger(__name__)
 
 # Transient transport failures talking to Elasticsearch (e.g. a dropped keep-alive
 # connection -> "Remote end closed connection without response"). These are not
-# data errors and clear on a retry; without retrying, a single blip during an ES
-# round-trip fails the whole all-or-nothing inference task (and can abort the run).
+# data errors and clear on a retry.
 TRANSIENT_ES_ERRORS = (
     elasticsearch.exceptions.ConnectionError,
     elasticsearch.exceptions.ConnectionTimeout,
@@ -52,10 +51,8 @@ def _on_es_transient_retry(backoff_details: Any) -> None:
     )
 
 
-# Shared retry policy for transient ES transport errors, applied to every ES
-# round-trip that would otherwise fail a whole all-or-nothing inference task —
-# both reads (`mget_es`) and writes (`index_es_batch`) — so a single dropped
-# connection under load doesn't abort a partition.
+# Retry policy for transient ES transport errors, so that a single dropped
+# connection under load doesn't fail a bulk write.
 es_transient_retry = backoff.on_exception(
     backoff.expo,
     TRANSIENT_ES_ERRORS,
@@ -138,19 +135,6 @@ def get_client(
         request_timeout=60,
         http_compress=http_compress,
     )
-
-
-@es_transient_retry
-def mget_es(
-    es_client: Elasticsearch, index_name: str, ids: list[str]
-) -> dict[str, Any]:
-    """Multi-get documents by id, retrying transient ES transport errors.
-
-    Mirrors `index_es_batch`'s resilience for the read path: under sustained load
-    the cluster can drop a connection, and without a retry that single blip would
-    fail the whole all-or-nothing inference partition before any work is written.
-    """
-    return cast("dict[str, Any]", es_client.mget(index=index_name, body={"ids": ids}))
 
 
 @es_transient_retry

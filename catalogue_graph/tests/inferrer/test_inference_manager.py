@@ -1,9 +1,11 @@
+import contextlib
 import hashlib
 import json
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 
+import pyarrow as pa
 import pytest
 from PIL import Image
 
@@ -44,7 +46,7 @@ from tests.mocks import (
     MockSmartOpen,
     mock_es_secrets,
 )
-from utils.aws import pydantic_to_s3_json
+from utils.aws import pydantic_to_s3_json, table_to_s3_parquet
 
 PIPELINE_DATE = "2026-06-01"
 THUMBNAIL_URL = "http://iiif.test/image/imgA/full/!400,400/0/default.jpg"
@@ -637,6 +639,30 @@ def test_handler_fails_when_elasticsearch_rejects_a_document(
     assert _reported("failure_count") == 1
 
 
+@pytest.mark.parametrize(
+    "error_type", ["mapper_parsing_exception", "version_conflict_engine_exception"]
+)
+def test_handler_stages_cache_rows_for_a_document_elasticsearch_did_not_accept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_type: str
+) -> None:
+    event = _seed_images(
+        tmp_path,
+        monkeypatch,
+        ["imgA", "imgB"],
+        config=inference_config(use_cache=True),
+    )
+    MockElasticsearchClient.bulk_errors = [
+        {"index": {"_id": "imgB", "error": {"type": error_type}}}
+    ]
+
+    # The rejected document fails the task. The superseded one does not.
+    with contextlib.suppress(InferenceFailedError):
+        inference_manager.handler(event, es_mode="private")
+
+    assert _staged_ids(event, "image_features") == ["imgA", "imgB"]
+    assert _staged_ids(event, "image_properties") == ["imgA", "imgB"]
+
+
 def test_handler_counts_a_document_already_at_a_newer_version_as_augmented(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -658,7 +684,7 @@ def test_handler_counts_a_document_already_at_a_newer_version_as_augmented(
     assert _reported("failure_count") == 0
 
 
-def test_handler_stages_cache_rows_for_the_augmented_images_only(
+def test_handler_stages_no_cache_rows_for_images_that_were_not_inferred(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     event = _seed_images(
@@ -724,3 +750,62 @@ def test_handler_fails_when_cache_rows_cannot_be_staged(
 
     # The document is indexed before its rows are staged.
     assert _indexed_ids() == ["imgA"]
+
+
+def test_handler_stops_at_the_batch_whose_cache_rows_cannot_be_staged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(inference_manager.ImageInferenceTransformer, "batch_size", 1)
+    event = _seed_images(
+        tmp_path,
+        monkeypatch,
+        ["imgA", "imgB", "imgC"],
+        config=inference_config(use_cache=True),
+    )
+    writes: list[str] = []
+
+    def fail_on_the_fourth_write(table: pa.Table, s3_file_uri: str) -> None:
+        writes.append(s3_file_uri)
+        if len(writes) == 4:
+            raise OSError("access denied")
+        table_to_s3_parquet(table, s3_file_uri)
+
+    monkeypatch.setattr("core.sinks.table_to_s3_parquet", fail_on_the_fourth_write)
+
+    with pytest.raises(OSError, match="access denied"):
+        inference_manager.handler(event, es_mode="private")
+
+    # The first batch is whole. The second is indexed and half staged. The third is not started.
+    assert len(_indexed_ids()) == 2
+    assert len(_staged_ids(event, "image_features")) == 2
+    assert len(_staged_ids(event, "image_properties")) == 1
+    thumbnail_urls = {thumbnail_url(image_id) for image_id in event.ids or []}
+    downloads = [c for c in MockRequest.calls if c["url"] in thumbnail_urls]
+    assert len(downloads) == 2
+    assert MockCloudwatchClient.metrics_reported == []
+
+
+def test_handler_warns_about_ids_missing_from_the_initial_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    event = _seed_images(tmp_path, monkeypatch, ["imgA"])
+    event.ids = ["imgA", "imgMissing"]
+
+    result = inference_manager.handler(event, es_mode="private")
+
+    assert result.processed_count == 1
+    assert result.augmented_count == 1
+    assert result.failure_count == 0
+    (warning,) = [r for r in caplog.records if "Initial images not found" in r.message]
+    assert "imgMissing" in warning.message
+    assert "imgA" not in warning.message
+
+
+def test_handler_does_not_warn_when_every_id_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    event = _seed_images(tmp_path, monkeypatch, ["imgA"])
+
+    inference_manager.handler(event, es_mode="private")
+
+    assert "Initial images not found" not in caplog.text

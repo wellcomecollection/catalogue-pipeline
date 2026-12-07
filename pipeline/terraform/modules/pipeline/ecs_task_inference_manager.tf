@@ -213,8 +213,9 @@ resource "aws_iam_role_policy" "inference_manager_s3_read" {
 # With the cache in use, each task stages its cache rows in S3 for the commit step.
 data "aws_iam_policy_document" "inference_manager_staging_write" {
   statement {
-    effect  = "Allow"
-    actions = ["s3:PutObject"]
+    effect = "Allow"
+    # The files are written by multipart upload, which a failed write aborts.
+    actions = ["s3:PutObject", "s3:AbortMultipartUpload"]
     resources = [
       "arn:aws:s3:::wellcomecollection-catalogue-graph/graph-*/pipeline-${var.pipeline_date}/inferrer/staged/*"
     ]
