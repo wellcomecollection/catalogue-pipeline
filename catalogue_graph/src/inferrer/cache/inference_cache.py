@@ -86,7 +86,9 @@ class InferenceCache:
             schema={"id": pl.String, "thumbnail_url": pl.String},
         )
         for reader in (self.features, self.image_properties):
+            if images.is_empty():
+                break
             images = images.join(
-                reader.read_keys(), on=["id", "thumbnail_url"], how="semi"
+                reader.read_keys(images["id"]), on=["id", "thumbnail_url"], how="semi"
             )
         return set(images["id"])
