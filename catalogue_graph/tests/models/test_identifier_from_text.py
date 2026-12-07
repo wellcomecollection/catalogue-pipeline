@@ -79,11 +79,29 @@ def test_identifier_from_text_keeps_non_ascii_labels_distinct() -> None:
 def test_identifier_from_text_hash_ignores_unicode_composition() -> None:
     composed = "أسماء"
     decomposed = "أسماء"
+    assert composed != decomposed
     assert (
         Identifiable.identifier_from_text(composed, "Person").source_identifier.value
         == Identifiable.identifier_from_text(
             decomposed, "Person"
         ).source_identifier.value
+    )
+
+
+def test_identifier_from_text_hash_ignores_unicode_whitespace() -> None:
+    # Java and Python treat these separators differently unless they are normalised.
+    expected = Identifiable.identifier_from_text("測試名字", "Person")
+    for label in ["測試名字. ", "測試名字 ", "‏測試名字"]:
+        ident = Identifiable.identifier_from_text(label, ontology_type="Person")
+        assert ident.source_identifier.value == expected.source_identifier.value
+
+
+def test_identifier_from_text_hashes_a_lone_surrogate() -> None:
+    # Mirrors the Scala test: the surrogate is hashed as "?" in both.
+    ident = Identifiable.identifier_from_text("測\ud800", ontology_type="Person")
+    assert (
+        ident.source_identifier.value
+        == "sha256:13299b9ad96dd69047d077393684eea4c405496abe685e017c70ed373d39c01a"
     )
 
 

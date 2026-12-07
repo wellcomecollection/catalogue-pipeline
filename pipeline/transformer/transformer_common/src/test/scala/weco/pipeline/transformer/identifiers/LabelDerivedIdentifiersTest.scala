@@ -51,12 +51,27 @@ class LabelDerivedIdentifiersTest extends AnyFunSpec with Matchers {
     it("ignores Unicode composition") {
       val composed = "\u0623\u0633\u0645\u0627\u0621"
       val decomposed = "\u0627\u0654\u0633\u0645\u0627\u0621"
+      composed should not be decomposed
       valueOf(composed) shouldBe valueOf(decomposed)
+    }
+
+    it("ignores Unicode whitespace") {
+      // Java and Python treat these separators differently unless they are normalised.
+      valueOf("測試名字.\u00a0") shouldBe valueOf("測試名字")
+      valueOf("測試名字\u2028") shouldBe valueOf("測試名字")
+      valueOf("\u200f測試名字") shouldBe valueOf("測試名字")
+    }
+
+    it("hashes a lone surrogate") {
+      // Mirrors the Python test: the surrogate is hashed as "?" in both.
+      valueOf("測" + 0xd800.toChar) shouldBe
+        "sha256:13299b9ad96dd69047d077393684eea4c405496abe685e017c70ed373d39c01a"
     }
 
     it("does not hash a blank label") {
       valueOf("") shouldBe ""
       valueOf("   ") shouldBe ""
+      valueOf(".") shouldBe "."
     }
   }
 }
