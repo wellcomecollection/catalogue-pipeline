@@ -19,8 +19,8 @@ COPY packages/ ./packages/
 # Install uv
 RUN pip install uv==0.13.7
 
-# Install ca-certificates and git
-RUN dnf install -y ca-certificates git && dnf clean all
+# Install ca-certificates and git. The base pins its AL2023 release, so take the latest packages to include security fixes.
+RUN dnf upgrade -y --releasever=latest && dnf install -y --releasever=latest ca-certificates git && dnf clean all
 
 # Copy and install custom certificates
 COPY certs/* /etc/pki/ca-trust/source/anchors/
