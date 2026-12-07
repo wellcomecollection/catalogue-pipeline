@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import typing
-from argparse import ArgumentParser
+from argparse import ArgumentParser, Namespace
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 
@@ -38,8 +38,8 @@ from utils.logger import ExecutionContext, get_trace_id, setup_logging
 
 logger = structlog.get_logger(__name__)
 
-# The Parquet size of the staged files appended in one commit. Feature vectors
-# barely compress, so a group takes about this much memory once read.
+# The Parquet size of the staged files appended in one commit. Appending a group
+# of this size takes up to 1.5 GB of memory.
 GROUP_MAX_BYTES = 128 * 1024 * 1024
 READ_PARALLELISM = 8
 
@@ -108,9 +108,7 @@ class StagedRowsCommitter:
         for key, future in zip(keys, futures, strict=True):
             try:
                 rows = future.result()
-            # Pyarrow raises a ValueError for a file that is not Parquet, and for
-            # rows that do not have the columns of the table.
-            except ValueError:
+            except Exception:
                 logger.exception("Staged file cannot be read", key=key)
                 self.failed_file_count += 1
                 continue
@@ -120,15 +118,22 @@ class StagedRowsCommitter:
 
     def _read_file(self, key: str) -> pa.Table | None:
         """The rows of a staged file. Returns None for a file that no longer exists."""
-        s3_uri = f"s3://{self.bucket}/{key}"
         try:
-            rows = table_from_s3_parquet(s3_uri)
-        # Another execution's commit step may have committed and deleted the file.
-        # The mocked smart_open raises KeyError.
-        except (OSError, KeyError) as e:
-            logger.warning("Staged file not found", s3_uri=s3_uri, error=str(e))
+            rows = table_from_s3_parquet(f"s3://{self.bucket}/{key}")
+        except OSError:
+            # Another execution's commit step may have committed and deleted the
+            # file. Any other S3 error leaves it listed.
+            if self._exists(key):
+                raise
+            logger.warning("Staged file no longer exists", key=key)
             return None
         return rows.cast(self.schema)
+
+    def _exists(self, key: str) -> bool:
+        listed_keys = [
+            s3_object["Key"] for s3_object in list_s3_objects(self.bucket, key)
+        ]
+        return key in listed_keys
 
     def _append(self, files: dict[str, pa.Table]) -> None:
         """Append the rows of these staged files in one commit and delete the files."""
@@ -215,6 +220,19 @@ def lambda_handler(event: dict, context: typing.Any) -> dict[str, typing.Any]:
     return handler(parsed_event, execution_context).model_dump(mode="json")
 
 
+def environment_error(args: Namespace) -> str | None:
+    """Why the combination of arguments is not allowed, if it is not."""
+    dev_rows = args.pipeline_date == "dev"
+    if dev_rows and args.use_rest_api_table:
+        return "Rows staged by a dev run cannot be committed to the S3 Tables cache."
+    if not dev_rows and not args.use_rest_api_table:
+        return (
+            "A pipeline's staged rows cannot be committed to the local catalogue, as "
+            "the step deletes them from S3 and they would never reach the cache."
+        )
+    return None
+
+
 def local_handler(parser: ArgumentParser) -> None:
     add_pipeline_event_args(parser, {"pipeline_date", "graph_date"})
     parser.add_argument(
@@ -223,6 +241,9 @@ def local_handler(parser: ArgumentParser) -> None:
         help="Commit to the S3 Tables cache, not the local catalogue.",
     )
     args = parser.parse_args()
+    if error := environment_error(args):
+        parser.error(error)
+
     event = CommitCacheEvent.from_argparser(args)
     result = handler(event, use_rest_api_table=args.use_rest_api_table)
     print(result.model_dump_json())

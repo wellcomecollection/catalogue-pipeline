@@ -91,8 +91,9 @@ module "inference_cache_commit_lambda" {
     command = ["inferrer.steps.commit_cache.lambda_handler"]
   }
 
-  # Holds one group of staged files at a time, at most 128 MB of Parquet.
-  memory_size = 2048
+  # Appending one group of staged files, at most 128 MB of Parquet, takes up to
+  # 1.5 GB.
+  memory_size = 4096
   timeout     = 900
 
   environment_variables = {
