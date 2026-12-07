@@ -62,7 +62,7 @@ class ImageInferenceTransformer(BatchTransformer):
         for raw_image, future in zip(raw_images, futures, strict=True):
             image_id = raw_image["state"]["canonicalId"]
             try:
-                image = future.result()
+                document = future.result()
             except PermanentImageDownloadError as e:
                 logger.warning(
                     "Skipping image whose asset cannot be downloaded",
@@ -76,7 +76,8 @@ class ImageInferenceTransformer(BatchTransformer):
                 )
                 self._add_error(e, "augment", image_id)
             else:
-                yield augmented_document(image)
+                yield document
 
-    def _augment(self, raw_image: dict) -> AugmentedImage:
-        return self.augment(InitialImage.model_validate(raw_image))
+    def _augment(self, raw_image: dict) -> Document:
+        image = self.augment(InitialImage.model_validate(raw_image))
+        return augmented_document(image)
