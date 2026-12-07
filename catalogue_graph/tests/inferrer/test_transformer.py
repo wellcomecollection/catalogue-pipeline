@@ -10,7 +10,10 @@ from core.document import Document
 from core.sinks import WriteResult
 from core.source import BaseSource
 from core.transformer import SinkResult
-from inferrer.image_downloader import ImageDownloadError, _TransientImageDownloadError
+from inferrer.image_downloader import (
+    PermanentImageDownloadError,
+    TransientImageDownloadError,
+)
 from inferrer.models import InitialImage
 from inferrer.transformer import ImageInferenceTransformer, augmented_document
 from ingestor.models.augmented.image import AugmentedImage
@@ -117,7 +120,9 @@ class TestOutcomes:
     def test_an_image_whose_asset_cannot_be_downloaded_is_skipped_and_counted(
         self,
     ) -> None:
-        failures: dict[str, Exception] = {"gone": ImageDownloadError("status 404")}
+        failures: dict[str, Exception] = {
+            "gone": PermanentImageDownloadError("status 404")
+        }
 
         transformer, sink, result = _run(_documents("a", "gone", "b"), failures)
 
@@ -129,7 +134,7 @@ class TestOutcomes:
     @pytest.mark.parametrize(
         "failure",
         [
-            _TransientImageDownloadError("status 503"),
+            TransientImageDownloadError("status 503"),
             ValueError("poisoned"),
             TimeoutError("sidecar timed out"),
         ],
@@ -157,8 +162,8 @@ class TestOutcomes:
 
     def test_every_image_is_accounted_for(self) -> None:
         failures: dict[str, Exception] = {
-            "gone1": ImageDownloadError("status 404"),
-            "gone2": ImageDownloadError("empty body"),
+            "gone1": PermanentImageDownloadError("status 404"),
+            "gone2": PermanentImageDownloadError("empty body"),
             "bad": ValueError("poisoned"),
         }
         image_ids = ["a", "gone1", "b", "bad", "gone2", "c"]
@@ -203,7 +208,7 @@ class TestBatches:
     def test_a_batch_in_which_every_image_fails_writes_no_documents(self) -> None:
         failures: dict[str, Exception] = {
             "bad1": ValueError("poisoned"),
-            "bad2": ImageDownloadError("status 404"),
+            "bad2": PermanentImageDownloadError("status 404"),
         }
 
         transformer, sink, result = _run(_documents("bad1", "bad2", "a"), failures)

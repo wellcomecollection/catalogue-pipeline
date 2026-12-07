@@ -32,7 +32,6 @@ from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import (
     delete_image,
     download_image,
-    file_url,
     save_image,
 )
 from inferrer.models import (
@@ -150,7 +149,7 @@ def augment_image(image: InitialImage) -> AugmentedImage:
     path = save_image(image, image_bytes, IMAGES_ROOT)
     try:
         partial: dict = {"features": [], "palette_embedding": []}
-        url = file_url(path)
+        url = path.as_uri()
         sidecars = INFERENCE_CONFIG.sidecars
         with ThreadPoolExecutor(max_workers=len(sidecars)) as pool:
             for result in pool.map(
@@ -174,20 +173,22 @@ def handler(
 ) -> InferenceManagerResult:
     setup_logging(execution_context)
 
-    ids = event.ids or []
+    # A task augments one partition of ids from find work. Without ids, the source
+    # would read every image in the event's window, or the whole index.
+    if not event.ids:
+        raise ValueError(
+            "The inference manager only supports ids mode. "
+            "Window and full mode are not supported."
+        )
     logger.info(
         "Received event",
         pipeline_date=event.pipeline_date,
-        image_count=len(ids),
+        image_count=len(event.ids),
     )
-    # Without ids, the source would read the whole index.
-    if not ids:
-        return InferenceManagerResult(processed=0, augmented=0)
 
     es_client = get_client("inferrer", event.pipeline_date, es_mode)
     source = ImagesInitialDocumentSource(event, es_client)
 
-    # Elasticsearch first, so that every staged row has its document written.
     sinks: list[Sink] = [
         ElasticsearchSink(es_client, get_images_augmented_index_name(event))
     ]

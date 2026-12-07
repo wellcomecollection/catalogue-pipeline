@@ -16,7 +16,7 @@ from inferrer.adapters import (
 )
 from inferrer.cache.staging import staging_s3_prefix
 from inferrer.config import ImageInferenceConfig
-from inferrer.image_downloader import file_url, local_image_path
+from inferrer.image_downloader import local_image_path
 from inferrer.models import InferenceManagerEvent
 from inferrer.steps import inference_manager
 from inferrer.steps.inference_manager import (
@@ -26,6 +26,7 @@ from inferrer.steps.inference_manager import (
     validate_inferred,
 )
 from ingestor.models.augmented.image import InferredData
+from models.incremental_window import IncrementalWindow
 from tests.inferrer.factories import (
     VGG16,
     encode_floats,
@@ -133,7 +134,7 @@ def _seed_images(
         )
         size = 10 if image_id in poisoned else FEATURE_VECTOR_SIZE
         _mock_inferrers(
-            file_url(local_image_path(image, str(tmp_path))), features=[0.1] * size
+            local_image_path(image, str(tmp_path)).as_uri(), features=[0.1] * size
         )
 
     return InferenceManagerEvent(
@@ -182,7 +183,7 @@ def test_handler_indexes_augmented_image(
         document=initial_image_doc("imgA", INFO_JSON_URL),
     )
     MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=b"jpeg")
-    _mock_inferrers(file_url(local_image_path(image, str(tmp_path))))
+    _mock_inferrers(local_image_path(image, str(tmp_path)).as_uri())
 
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
@@ -251,7 +252,7 @@ def _seed_image_for_in_process_inference(
         document=initial_image_doc("imgA", INFO_JSON_URL),
     )
     MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=thumbnail)
-    _mock_sidecars(file_url(local_image_path(image, str(tmp_path))), config)
+    _mock_sidecars(local_image_path(image, str(tmp_path)).as_uri(), config)
 
 
 def test_handler_computes_the_aspect_ratio_in_process(
@@ -409,7 +410,7 @@ def test_handler_fails_and_indexes_nothing_on_poison(
     MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=b"jpeg")
     # Feature vector of the wrong length -> poisoned doc -> the task must fail.
     _mock_inferrers(
-        file_url(local_image_path(image, str(tmp_path))), features=[0.1] * 10
+        local_image_path(image, str(tmp_path)).as_uri(), features=[0.1] * 10
     )
 
     event = InferenceManagerEvent(
@@ -468,7 +469,7 @@ def test_handler_skips_permanently_undownloadable_image(
         )
     MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=b"jpeg")
     MockRequest.mock_response(method="GET", url=bad_thumb, status_code=404)
-    _mock_inferrers(file_url(local_image_path(good, str(tmp_path))))
+    _mock_inferrers(local_image_path(good, str(tmp_path)).as_uri())
 
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA", "imgGone"]
@@ -507,7 +508,7 @@ def test_handler_skips_image_with_an_empty_body(
         )
     MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=b"jpeg")
     MockRequest.mock_response(method="GET", url=empty_thumb, content_bytes=b"")
-    _mock_inferrers(file_url(local_image_path(good, str(tmp_path))))
+    _mock_inferrers(local_image_path(good, str(tmp_path)).as_uri())
 
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA", "imgEmpty"]
@@ -551,18 +552,30 @@ def test_handler_still_fails_on_transient_download_error(
     assert _reported("download_failure_count") == 0
 
 
-def test_handler_reads_and_writes_nothing_without_ids() -> None:
+@pytest.mark.parametrize(
+    "window",
+    [
+        None,
+        IncrementalWindow(
+            start_time=datetime.fromisoformat("2026-06-10T00:00:00Z"),
+            end_time=datetime.fromisoformat("2026-06-11T00:00:00Z"),
+        ),
+    ],
+)
+def test_handler_refuses_an_event_without_ids(window: IncrementalWindow | None) -> None:
+    mock_es_secrets("inferrer", PIPELINE_DATE)
     MockElasticsearchClient.index(
         index=f"images-initial-{PIPELINE_DATE}",
         id="imgA",
         document=initial_image_doc("imgA", INFO_JSON_URL),
     )
-    event = InferenceManagerEvent(pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE)
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, window=window
+    )
 
-    result = inference_manager.handler(event, es_mode="private")
+    with pytest.raises(ValueError, match="Window and full mode are not supported"):
+        inference_manager.handler(event, es_mode="private")
 
-    assert result.processed == 0
-    assert result.augmented == 0
     assert MockRequest.calls == []
     assert MockElasticsearchClient.inputs == []
     assert MockCloudwatchClient.metrics_reported == []
