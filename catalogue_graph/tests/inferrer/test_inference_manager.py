@@ -190,8 +190,8 @@ def test_handler_indexes_augmented_image(
     )
     result = inference_manager.handler(event, es_mode="private")
 
-    assert result.processed == 1
-    assert result.augmented == 1
+    assert result.processed_count == 1
+    assert result.augmented_count == 1
 
     indexed = MockElasticsearchClient.inputs
     assert len(indexed) == 1
@@ -476,8 +476,8 @@ def test_handler_skips_permanently_undownloadable_image(
     )
     result = inference_manager.handler(event, es_mode="private")
 
-    assert result.processed == 2
-    assert result.augmented == 1
+    assert result.processed_count == 2
+    assert result.augmented_count == 1
     assert result.download_failure_count == 1
     indexed = MockElasticsearchClient.inputs
     assert [d["_id"] for d in indexed] == ["imgA"]
@@ -515,8 +515,8 @@ def test_handler_skips_image_with_an_empty_body(
     )
     result = inference_manager.handler(event, es_mode="private")
 
-    assert result.processed == 2
-    assert result.augmented == 1
+    assert result.processed_count == 2
+    assert result.augmented_count == 1
     assert result.download_failure_count == 1
     assert [d["_id"] for d in MockElasticsearchClient.inputs] == ["imgA"]
     reported = [
@@ -652,8 +652,8 @@ def test_handler_counts_a_document_already_at_a_newer_version_as_augmented(
 
     result = inference_manager.handler(event, es_mode="private")
 
-    assert result.processed == 2
-    assert result.augmented == 2
+    assert result.processed_count == 2
+    assert result.augmented_count == 2
     assert _reported("augmented_count") == 2
     assert _reported("failure_count") == 0
 

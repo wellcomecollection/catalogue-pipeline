@@ -89,11 +89,10 @@ module "image_inferrer" {
   # so the Map never fans out more tasks than the capacity provider can place.
   max_concurrency = local.inference_max_concurrency
 
-  # A failed partition means an inferrer sidecar or the task itself is suspect,
-  # and a broken task will fail every partition placed on it, so stop and alarm
-  # rather than scaling to zero as though the work finished. Permanently
-  # undownloadable assets are the separate, tolerated class: they are skipped,
-  # counted, and covered by the download_failure_count alarm.
+  # A failed partition fails the execution after every partition has run, so
+  # that it alarms and the partition can be replayed. An image whose asset
+  # cannot be downloaded does not fail its partition. It is skipped, counted
+  # and covered by the download_failure_count alarm.
   tolerate_partition_failures = false
 
   worker_state_name = "RunInferenceTask"

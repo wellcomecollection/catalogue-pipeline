@@ -52,14 +52,6 @@ class FindWorkEvent(BaseFindWorkEvent):
         return f"s3://{bucket}/{prefix}/copy-partition-{index}.json"
 
 
-class InferenceManagerResult(BaseModel):
-    # Only returned when no image failed. A permanently undownloadable asset is
-    # skipped and counted, so processed = augmented + download_failure_count.
-    processed: int
-    augmented: int
-    download_failure_count: int = 0
-
-
 class FindWorkResult(BaseModel):
     # Images to infer. With the cache in use, these are the cache misses.
     partitions: list[InferenceManagerEvent]

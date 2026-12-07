@@ -36,7 +36,6 @@ from inferrer.image_downloader import (
 )
 from inferrer.models import (
     InferenceManagerEvent,
-    InferenceManagerResult,
     InitialImage,
 )
 from inferrer.palette import palette
@@ -170,7 +169,7 @@ def handler(
     event: InferenceManagerEvent,
     execution_context: ExecutionContext | None = None,
     es_mode: ElasticsearchMode = "private",
-) -> InferenceManagerResult:
+) -> InferenceReport:
     setup_logging(execution_context)
 
     # A task augments one partition of ids from find work. Without ids, the source
@@ -199,33 +198,23 @@ def handler(
         transformer = ImageInferenceTransformer(source, pool, augment_image)
         result = transformer.stream_to_many(*sinks)[0]
 
-    augmented_count = len(result.accepted_ids) + len(result.superseded_ids)
-    failure_count = len(result.errors)
-    logger.info(
-        "Inference complete",
-        processed=transformer.processed_count,
-        augmented=augmented_count,
-        download_failures=transformer.download_failure_count,
-        failures=failure_count,
-    )
-    InferenceReport(
+    report = InferenceReport(
         pipeline_date=event.pipeline_date,
-        augmented_count=augmented_count,
+        processed_count=transformer.processed_count,
+        augmented_count=len(result.accepted_ids) + len(result.superseded_ids),
         download_failure_count=transformer.download_failure_count,
-        failure_count=failure_count,
-    ).publish()
+        failure_count=len(result.errors),
+    )
+    logger.info("Inference complete", **report.model_dump(exclude_none=True))
+    report.publish()
 
-    if failure_count:
+    if report.failure_count:
         raise InferenceFailedError(
-            f"{failure_count} of {transformer.processed_count} images could not be "
+            f"{report.failure_count} of {report.processed_count} images could not be "
             f"augmented, first errors: {result.errors[:5]}"
         )
 
-    return InferenceManagerResult(
-        processed=transformer.processed_count,
-        augmented=augmented_count,
-        download_failure_count=transformer.download_failure_count,
-    )
+    return report
 
 
 def event_validator(raw_input: str) -> InferenceManagerEvent:
