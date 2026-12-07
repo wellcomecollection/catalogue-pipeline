@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import os
 import struct
 from datetime import UTC, datetime, timedelta
 
@@ -11,18 +12,27 @@ import pyarrow.parquet as pq
 from pyiceberg.io.pyarrow import schema_to_pyarrow
 from pyiceberg.table import Table as IcebergTable
 
+import config
 from inferrer.adapters import FEATURE_VECTOR_SIZE
+from inferrer.cache.staging import (
+    staging_key_prefix,
+    staging_s3_prefix,
+    staging_sinks,
+)
 from inferrer.config import ImageInferenceConfig
 from inferrer.models import InitialImage
+from inferrer.transformer import augmented_document
 from ingestor.models.augmented.image import (
     AugmentedImage,
     AugmentedImageState,
     InferredData,
 )
-from tests.mocks import MockSmartOpen
+from models.events import BasePipelineEvent
+from tests.mocks import MockS3Client, MockSmartOpen
 
 VGG16 = "vgg16"
 PALETTE_V1 = "palette-v1"
+CACHE_TABLE_NAMES = ("image_features", "image_properties")
 WRITTEN = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
 
@@ -182,3 +192,50 @@ def staged_rows(s3_prefix: str) -> list[dict]:
     for file in staged_files(s3_prefix):
         rows.extend(file.to_pylist())
     return rows
+
+
+def stage_cache_rows(
+    event: BasePipelineEvent,
+    inference_config: ImageInferenceConfig,
+    *image_ids: str,
+    inferred_time: datetime = WRITTEN,
+) -> None:
+    """Writes one batch of the images to the staging sink of each cache table."""
+    documents = []
+    for image_id in image_ids:
+        image = make_augmented_image(image_id, inferred_time)
+        documents.append(augmented_document(image))
+    for sink in staging_sinks(event, inference_config):
+        sink.write(documents)
+    list_staged_files(event)
+
+
+def staged_keys(event: BasePipelineEvent, table_name: str) -> list[str]:
+    """The keys of the files staged for one cache table, in the order they were written."""
+    s3_prefix = staging_s3_prefix(event, table_name)
+    bucket_uri = f"s3://{config.CATALOGUE_GRAPH_S3_BUCKET}/"
+    keys = []
+    for uri in MockSmartOpen.file_lookup:
+        if uri.startswith(f"{s3_prefix}/"):
+            keys.append(uri.removeprefix(bucket_uri))
+    return keys
+
+
+def _staged_file_size(key: str) -> int:
+    file = MockSmartOpen.file_lookup[f"s3://{config.CATALOGUE_GRAPH_S3_BUCKET}/{key}"]
+    if isinstance(file, str):
+        return os.path.getsize(file)
+    return len(file.getvalue())
+
+
+def list_staged_files(event: BasePipelineEvent) -> None:
+    """Makes the mocked S3 list the files that are staged for each cache table."""
+    for table_name in CACHE_TABLE_NAMES:
+        contents = []
+        for key in staged_keys(event, table_name):
+            contents.append({"Key": key, "Size": _staged_file_size(key)})
+        MockS3Client.add_list_objects_response(
+            config.CATALOGUE_GRAPH_S3_BUCKET,
+            f"{staging_key_prefix(event, table_name)}/",
+            contents,
+        )
