@@ -152,6 +152,23 @@ class TestOutcomes:
         assert transformer.download_failure_count == 0
         assert transformer.processed_count == 3
 
+    def test_an_image_whose_modified_time_cannot_be_read_is_an_error(self) -> None:
+        def augment(image: InitialImage) -> AugmentedImage:
+            augmented = make_augmented_image(image.state.canonical_id)
+            if image.state.canonical_id == "bad":
+                augmented.modified_time = "yesterday"
+            return augmented
+
+        sink = _BatchSink()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            transformer = ImageInferenceTransformer(
+                _ListSource(_documents("a", "bad", "b")), pool, augment
+            )
+            result = transformer.stream_to(sink)
+
+        assert sink.batches == [["a", "b"]]
+        assert [(e.row_id, e.stage) for e in result.errors] == [("bad", "augment")]
+
     def test_a_document_that_is_not_a_valid_image_is_an_error(self) -> None:
         invalid = initial_image_doc("invalid", info_json_url("invalid"))
         del invalid["locations"]
