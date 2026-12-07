@@ -1,8 +1,8 @@
 """Tests for the step that commits staged rows to the inference cache tables."""
 
 import json
-import os
 from argparse import ArgumentParser
+from datetime import UTC, datetime
 from typing import Any
 
 import pyarrow as pa
@@ -34,6 +34,7 @@ from tests.mocks import MockCloudwatchClient, MockS3Client, MockSmartOpen
 from utils.aws import table_to_s3_parquet
 
 EVENT = CommitCacheEvent(pipeline_date="2026-06-01", graph_date="2026-05-01")
+DEV_EVENT = CommitCacheEvent(pipeline_date="dev", graph_date="dev")
 CONFIG = inference_config(use_cache=True)
 FEATURES = "image_features"
 IMAGE_PROPERTIES = "image_properties"
@@ -87,6 +88,39 @@ def _metrics() -> dict[str, int]:
 
 def _fail(*args: Any, **kwargs: Any) -> None:
     raise RuntimeError("S3 or the catalogue is unavailable")
+
+
+def _fail_reads(monkeypatch: pytest.MonkeyPatch, key: str, error: Exception) -> None:
+    """Makes reading one staged file raise the error."""
+    read = commit_cache.table_from_s3_parquet
+
+    def read_or_fail(s3_uri: str) -> pa.Table:
+        if s3_uri.endswith(key):
+            raise error
+        return read(s3_uri)
+
+    monkeypatch.setattr(commit_cache, "table_from_s3_parquet", read_or_fail)
+
+
+def _rows_of_the_wrong_type() -> pa.Table:
+    """A row with the columns of the features table and text for its vector."""
+    now = datetime.now(UTC)
+    return pa.table(
+        {
+            "id": ["a"],
+            "model_identity": ["vgg16"],
+            "features": ["not a vector"],
+            "thumbnail_url": [thumbnail_url("a")],
+            "thumbnail_sha256": ["0"],
+            "inferred_at": [now],
+            "written_at": [now],
+        }
+    )
+
+
+def _run_locally(monkeypatch: pytest.MonkeyPatch, *args: str) -> None:
+    monkeypatch.setattr("sys.argv", ["commit_cache.py", *args])
+    local_handler(ArgumentParser())
 
 
 def test_staged_images_are_cache_hits_once_committed(
@@ -248,8 +282,8 @@ def test_files_that_cannot_be_deleted_are_committed_and_fail_the_step(
 
 @pytest.mark.parametrize(
     "content",
-    [b"not a Parquet file", pa.table({"id": ["a"]})],
-    ids=["not Parquet", "columns of another table"],
+    [b"not a Parquet file", pa.table({"id": ["a"]}), _rows_of_the_wrong_type()],
+    ids=["not Parquet", "columns of another table", "a column of another type"],
 )
 def test_an_invalid_file_is_left_in_s3_and_fails_the_step(
     cache_tables: CacheTables, content: bytes | pa.Table
@@ -264,13 +298,26 @@ def test_an_invalid_file_is_left_in_s3_and_fails_the_step(
     assert _metrics() == {"committed_row_count": 2, "failed_file_count": 1}
 
 
-def test_a_file_that_no_longer_exists_is_skipped(cache_tables: CacheTables) -> None:
+def test_only_invalid_files_commit_nothing(cache_tables: CacheTables) -> None:
+    _stage_file("invalid.parquet", b"not a Parquet file")
+
+    _commit_failing()
+
+    assert cache_tables.features.refresh().current_snapshot() is None
+    assert MockS3Client.deleted_keys == []
+
+
+def test_a_file_that_no_longer_exists_is_skipped(
+    cache_tables: CacheTables, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _stage("a")
     _stage("b")
     # Another execution's commit step deletes a file after this one lists it.
     missing_key = staged_keys(EVENT, FEATURES)[0]
-    missing_uri = f"s3://{config.CATALOGUE_GRAPH_S3_BUCKET}/{missing_key}"
-    os.remove(MockSmartOpen.file_lookup.pop(missing_uri))
+    _fail_reads(monkeypatch, missing_key, OSError("NoSuchKey"))
+    MockS3Client.add_list_objects_response(
+        config.CATALOGUE_GRAPH_S3_BUCKET, missing_key, []
+    )
 
     report = handler(EVENT, use_rest_api_table=False)
 
@@ -279,6 +326,92 @@ def test_a_file_that_no_longer_exists_is_skipped(cache_tables: CacheTables) -> N
     assert missing_key not in _deleted_keys()
     assert _row_count(cache_tables.features) == 1
     assert _row_count(cache_tables.image_properties) == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError("AccessDenied"), RuntimeError("Read timed out")],
+    ids=["an S3 error", "an unexpected error"],
+)
+def test_a_file_that_cannot_be_read_is_left_in_s3_and_fails_the_step(
+    cache_tables: CacheTables, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    _stage("a")
+    _stage("b")
+    unread_key = staged_keys(EVENT, FEATURES)[0]
+    _fail_reads(monkeypatch, unread_key, error)
+
+    _commit_failing()
+
+    assert unread_key not in _deleted_keys()
+    assert _row_count(cache_tables.features) == 1
+    assert _row_count(cache_tables.image_properties) == 2
+    assert _metrics() == {"committed_row_count": 3, "failed_file_count": 1}
+
+
+def test_a_file_that_cannot_be_read_or_listed_fails_the_step(
+    cache_tables: CacheTables, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stage("a")
+    unread_key = staged_keys(EVENT, FEATURES)[0]
+    _fail_reads(monkeypatch, unread_key, OSError("SlowDown"))
+    list_s3_objects = commit_cache.list_s3_objects
+
+    def list_or_fail(bucket: str, prefix: str) -> list[dict]:
+        if prefix == unread_key:
+            _fail()
+        return list_s3_objects(bucket, prefix)
+
+    monkeypatch.setattr(commit_cache, "list_s3_objects", list_or_fail)
+
+    _commit_failing()
+
+    assert _metrics() == {"committed_row_count": 1, "failed_file_count": 1}
+
+
+def test_committed_files_are_not_committed_again(cache_tables: CacheTables) -> None:
+    _stage("a", "b")
+    _commit()
+    list_staged_files(EVENT)
+
+    report = handler(EVENT, use_rest_api_table=False)
+
+    assert report.committed_file_count == 0
+    assert _row_count(cache_tables.features) == 2
+
+
+def test_files_of_a_failed_append_are_committed_by_the_next_run(
+    cache_tables: CacheTables, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stage("a")
+    with monkeypatch.context() as failing:
+        failing.setattr(commit_cache, "append_rows", _fail)
+        _commit_failing()
+    list_staged_files(EVENT)
+
+    _commit()
+
+    assert _hits("a") == {"a"}
+    assert _row_count(cache_tables.features) == 1
+
+
+def test_files_of_a_failed_delete_are_committed_twice_and_hit_once(
+    cache_tables: CacheTables, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stage("a")
+    with monkeypatch.context() as failing:
+        failing.setattr(commit_cache, "delete_s3_keys", _fail)
+        _commit_failing()
+    list_staged_files(EVENT)
+
+    _commit()
+
+    assert _hits("a") == {"a"}
+    assert _row_count(cache_tables.features) == 2
+    assert _deleted_keys() == {
+        *staged_keys(EVENT, FEATURES),
+        *staged_keys(EVENT, IMAGE_PROPERTIES),
+    }
 
 
 def test_lambda_handler_commits_the_pipeline_date_of_its_environment(
@@ -300,19 +433,46 @@ def test_lambda_handler_commits_the_pipeline_date_of_its_environment(
     assert _hits("a", "b") == {"a", "b"}
 
 
-def test_local_handler_commits_to_the_local_tables(
+def test_local_handler_commits_dev_rows_to_the_local_tables(
     cache_tables: CacheTables,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(
-        "sys.argv",
-        ["commit_cache.py", "--pipeline-date=2026-06-01", "--graph-date=2026-05-01"],
-    )
-    _stage("a")
+    stage_cache_rows(DEV_EVENT, CONFIG, "a")
 
-    local_handler(ArgumentParser())
+    _run_locally(monkeypatch, "--pipeline-date=dev", "--graph-date=dev")
 
     printed = capsys.readouterr().out.strip().splitlines()[-1]
     assert json.loads(printed)["committed_row_count"] == 2
     assert _hits("a") == {"a"}
+    assert _metrics() == {}
+
+
+def test_local_handler_commits_a_pipeline_date_to_the_s3_tables_cache(
+    cache_tables: CacheTables, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stage("a")
+
+    _run_locally(
+        monkeypatch,
+        "--pipeline-date=2026-06-01",
+        "--graph-date=2026-05-01",
+        "--use-rest-api-table",
+    )
+
+    assert _hits("a") == {"a"}
+
+
+def test_local_handler_does_not_commit_a_pipeline_date_to_the_local_tables(
+    cache_tables: CacheTables,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _stage("a")
+
+    with pytest.raises(SystemExit):
+        _run_locally(monkeypatch, "--pipeline-date=2026-06-01", "--graph-date=dev")
+
+    assert "cannot be committed to the local catalogue" in capsys.readouterr().err
+    assert MockS3Client.deleted_keys == []
+    assert _hits("a") == set()

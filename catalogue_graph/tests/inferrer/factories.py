@@ -229,13 +229,18 @@ def _staged_file_size(key: str) -> int:
 
 
 def list_staged_files(event: BasePipelineEvent) -> None:
-    """Makes the mocked S3 list the files that are staged for each cache table."""
+    """Makes the mocked S3 list the files that are staged for each cache table and
+    have not been deleted, under the table's prefix and under their own key."""
+    bucket = config.CATALOGUE_GRAPH_S3_BUCKET
     for table_name in CACHE_TABLE_NAMES:
         contents = []
         for key in staged_keys(event, table_name):
-            contents.append({"Key": key, "Size": _staged_file_size(key)})
+            if (bucket, key) in MockS3Client.deleted_keys:
+                MockS3Client.add_list_objects_response(bucket, key, [])
+                continue
+            s3_object = {"Key": key, "Size": _staged_file_size(key)}
+            contents.append(s3_object)
+            MockS3Client.add_list_objects_response(bucket, key, [s3_object])
         MockS3Client.add_list_objects_response(
-            config.CATALOGUE_GRAPH_S3_BUCKET,
-            f"{staging_key_prefix(event, table_name)}/",
-            contents,
+            bucket, f"{staging_key_prefix(event, table_name)}/", contents
         )
