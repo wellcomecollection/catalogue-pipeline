@@ -210,7 +210,25 @@ resource "aws_iam_role_policy" "inference_manager_s3_read" {
   policy = data.aws_iam_policy_document.inference_manager_s3_read.json
 }
 
-# The task publishes augmented_count and download_failure_count metrics.
+# With the cache in use, each task stages its cache rows in S3 for the commit step.
+data "aws_iam_policy_document" "inference_manager_staging_write" {
+  statement {
+    effect = "Allow"
+    # The files are written by multipart upload, which a failed write aborts.
+    actions = ["s3:PutObject", "s3:AbortMultipartUpload"]
+    resources = [
+      "arn:aws:s3:::wellcomecollection-catalogue-graph/graph-*/pipeline-${var.pipeline_date}/inferrer/staged/*"
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "inference_manager_staging_write" {
+  count  = var.image_inference.use_cache ? 1 : 0
+  role   = module.inference_manager_ecs_task.task_role_name
+  policy = data.aws_iam_policy_document.inference_manager_staging_write.json
+}
+
+# The task publishes augmented_count, download_failure_count and failure_count metrics.
 data "aws_iam_policy_document" "inference_manager_cloudwatch_write" {
   statement {
     actions   = ["cloudwatch:PutMetricData"]

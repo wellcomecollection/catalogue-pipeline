@@ -1,8 +1,11 @@
+import contextlib
+import hashlib
 import json
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 
+import pyarrow as pa
 import pytest
 from PIL import Image
 
@@ -13,30 +16,37 @@ from inferrer.adapters import (
     PALETTE_INFERRER,
     Inferrer,
 )
+from inferrer.cache.staging import staging_s3_prefix
 from inferrer.config import ImageInferenceConfig
-from inferrer.image_downloader import ImageDownloadError, file_url, local_image_path
+from inferrer.image_downloader import local_image_path
 from inferrer.models import InferenceManagerEvent
 from inferrer.steps import inference_manager
 from inferrer.steps.inference_manager import (
+    InferenceFailedError,
     PoisonedImageError,
     event_validator,
-    generate_operations,
     validate_inferred,
 )
 from ingestor.models.augmented.image import InferredData
+from models.incremental_window import IncrementalWindow
 from tests.inferrer.factories import (
+    VGG16,
     encode_floats,
     inference_config,
+    info_json_url,
     initial_image_doc,
     make_initial_image,
+    staged_rows,
+    thumbnail_url,
 )
 from tests.mocks import (
     MockCloudwatchClient,
     MockElasticsearchClient,
     MockRequest,
+    MockSmartOpen,
     mock_es_secrets,
 )
-from utils.aws import pydantic_to_s3_json
+from utils.aws import pydantic_to_s3_json, table_to_s3_parquet
 
 PIPELINE_DATE = "2026-06-01"
 THUMBNAIL_URL = "http://iiif.test/image/imgA/full/!400,400/0/default.jpg"
@@ -73,6 +83,76 @@ def _mock_inferrers(query_url: str, features: list[float] | None = None) -> None
         )
 
 
+def _reported(metric_name: str) -> float:
+    """The value of a metric that the task reported once."""
+    (metric,) = [
+        m
+        for m in MockCloudwatchClient.metrics_reported
+        if m["metric_name"] == metric_name
+    ]
+    assert metric["dimensions"]["pipeline_step"] == "inference_manager"
+    value: float = metric["value"]
+    return value
+
+
+def _thumbnail(image_id: str) -> bytes:
+    return f"jpeg-{image_id}".encode()
+
+
+def _seed_images(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    image_ids: list[str],
+    config: ImageInferenceConfig | None = None,
+    missing: tuple[str, ...] = (),
+    poisoned: tuple[str, ...] = (),
+) -> InferenceManagerEvent:
+    """Index an initial image for each id and return the event for all of them.
+
+    The thumbnail of a `missing` image is a 404, and the feature vector of a
+    `poisoned` image has the wrong length.
+    """
+    monkeypatch.setattr(inference_manager, "IMAGES_ROOT", str(tmp_path))
+    if config is not None:
+        monkeypatch.setattr(inference_manager, "INFERENCE_CONFIG", config)
+    mock_es_secrets("inferrer", PIPELINE_DATE)
+
+    for image_id in image_ids:
+        image = make_initial_image(image_id, info_json_url(image_id))
+        MockElasticsearchClient.index(
+            index=f"images-initial-{PIPELINE_DATE}",
+            id=image_id,
+            document=initial_image_doc(image_id, info_json_url(image_id)),
+        )
+        if image_id in missing:
+            MockRequest.mock_response(
+                method="GET", url=thumbnail_url(image_id), status_code=404
+            )
+            continue
+        MockRequest.mock_response(
+            method="GET",
+            url=thumbnail_url(image_id),
+            content_bytes=_thumbnail(image_id),
+        )
+        size = 10 if image_id in poisoned else FEATURE_VECTOR_SIZE
+        _mock_inferrers(
+            local_image_path(image, str(tmp_path)).as_uri(), features=[0.1] * size
+        )
+
+    return InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=image_ids
+    )
+
+
+def _indexed_ids() -> list[str]:
+    return sorted(action["_id"] for action in MockElasticsearchClient.inputs)
+
+
+def _staged_ids(event: InferenceManagerEvent, table_name: str) -> list[str]:
+    rows = staged_rows(staging_s3_prefix(event, table_name))
+    return sorted(row["id"] for row in rows)
+
+
 def test_validate_inferred_accepts_complete_data() -> None:
     validate_inferred("img1", _valid_inferred())
 
@@ -92,33 +172,6 @@ def test_validate_inferred_rejects_poisoned_data(overrides: dict) -> None:
         validate_inferred("img1", _valid_inferred(**overrides))
 
 
-def test_generate_operations_uses_external_gte_versioning() -> None:
-    image = make_initial_image("imgA", INFO_JSON_URL)
-    augmented = inference_manager._build_augmented(image, _valid_inferred())
-
-    operations = list(
-        generate_operations(f"images-augmented-{PIPELINE_DATE}", [augmented])
-    )
-
-    expected_version = int(
-        datetime.fromisoformat("2026-06-10T12:00:00Z").timestamp() * 1000
-    )
-    assert operations == [
-        {
-            "_index": f"images-augmented-{PIPELINE_DATE}",
-            "_id": "imgA",
-            "_source": operations[0]["_source"],
-            "_version": expected_version,
-            "_version_type": "external_gte",
-        }
-    ]
-    # augmentedTime and inferredData are present in the serialised state.
-    assert "augmentedTime" in operations[0]["_source"]["state"]
-    assert len(operations[0]["_source"]["state"]["inferredData"]["features"]) == (
-        FEATURE_VECTOR_SIZE
-    )
-
-
 def test_handler_indexes_augmented_image(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -132,21 +185,28 @@ def test_handler_indexes_augmented_image(
         document=initial_image_doc("imgA", INFO_JSON_URL),
     )
     MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=b"jpeg")
-    _mock_inferrers(file_url(local_image_path(image, str(tmp_path))))
+    _mock_inferrers(local_image_path(image, str(tmp_path)).as_uri())
 
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
     )
     result = inference_manager.handler(event, es_mode="private")
 
-    assert result.processed == 1
-    assert result.augmented == 1
+    assert result.processed_count == 1
+    assert result.augmented_count == 1
 
     indexed = MockElasticsearchClient.inputs
     assert len(indexed) == 1
     assert indexed[0]["_index"] == f"images-augmented-{PIPELINE_DATE}"
     assert indexed[0]["_id"] == "imgA"
     assert "augmentedTime" in indexed[0]["_source"]["state"]
+    modified = datetime.fromisoformat("2026-06-10T12:00:00Z")
+    assert indexed[0]["_version"] == int(modified.timestamp() * 1000)
+    assert indexed[0]["_version_type"] == "external_gte"
+    assert _reported("augmented_count") == 1
+    assert _reported("download_failure_count") == 0
+    assert _reported("failure_count") == 0
+    assert MockSmartOpen.file_lookup == {}
 
 
 def _jpeg(width: int, height: int) -> bytes:
@@ -194,7 +254,7 @@ def _seed_image_for_in_process_inference(
         document=initial_image_doc("imgA", INFO_JSON_URL),
     )
     MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=thumbnail)
-    _mock_sidecars(file_url(local_image_path(image, str(tmp_path))), config)
+    _mock_sidecars(local_image_path(image, str(tmp_path)).as_uri(), config)
 
 
 def test_handler_computes_the_aspect_ratio_in_process(
@@ -281,7 +341,7 @@ def test_handler_fails_on_an_image_that_cannot_be_opened(
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
     )
-    with pytest.raises(PoisonedImageError, match="Image imgA cannot be read"):
+    with pytest.raises(InferenceFailedError, match="Image imgA cannot be read"):
         inference_manager.handler(event, es_mode="private")
 
     assert MockElasticsearchClient.inputs == []
@@ -297,7 +357,7 @@ def test_handler_fails_on_a_truncated_image(
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
     )
-    with pytest.raises(PoisonedImageError, match="Image imgA cannot be read"):
+    with pytest.raises(InferenceFailedError, match="Image imgA cannot be read"):
         inference_manager.handler(event, es_mode="private")
 
     assert MockElasticsearchClient.inputs == []
@@ -315,7 +375,7 @@ def test_handler_fails_on_an_image_truncated_after_its_header(
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
     )
-    with pytest.raises(PoisonedImageError, match="Image imgA cannot be read"):
+    with pytest.raises(InferenceFailedError, match="Image imgA cannot be read"):
         inference_manager.handler(event, es_mode="private")
 
     assert MockElasticsearchClient.inputs == []
@@ -331,7 +391,7 @@ def test_handler_fails_on_an_image_larger_than_pillow_allows(
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
     )
-    with pytest.raises(PoisonedImageError, match="Image imgA cannot be read"):
+    with pytest.raises(InferenceFailedError, match="Image imgA cannot be read"):
         inference_manager.handler(event, es_mode="private")
 
     assert MockElasticsearchClient.inputs == []
@@ -352,16 +412,17 @@ def test_handler_fails_and_indexes_nothing_on_poison(
     MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=b"jpeg")
     # Feature vector of the wrong length -> poisoned doc -> the task must fail.
     _mock_inferrers(
-        file_url(local_image_path(image, str(tmp_path))), features=[0.1] * 10
+        local_image_path(image, str(tmp_path)).as_uri(), features=[0.1] * 10
     )
 
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
     )
-    with pytest.raises(PoisonedImageError):
+    with pytest.raises(InferenceFailedError, match="Refusing to index poisoned"):
         inference_manager.handler(event, es_mode="private")
 
     assert MockElasticsearchClient.inputs == []
+    assert _reported("failure_count") == 1
 
 
 def test_event_validator_resolves_s3_ref() -> None:
@@ -410,15 +471,15 @@ def test_handler_skips_permanently_undownloadable_image(
         )
     MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=b"jpeg")
     MockRequest.mock_response(method="GET", url=bad_thumb, status_code=404)
-    _mock_inferrers(file_url(local_image_path(good, str(tmp_path))))
+    _mock_inferrers(local_image_path(good, str(tmp_path)).as_uri())
 
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA", "imgGone"]
     )
     result = inference_manager.handler(event, es_mode="private")
 
-    assert result.processed == 2
-    assert result.augmented == 1
+    assert result.processed_count == 2
+    assert result.augmented_count == 1
     assert result.download_failure_count == 1
     indexed = MockElasticsearchClient.inputs
     assert [d["_id"] for d in indexed] == ["imgA"]
@@ -449,15 +510,15 @@ def test_handler_skips_image_with_an_empty_body(
         )
     MockRequest.mock_response(method="GET", url=THUMBNAIL_URL, content_bytes=b"jpeg")
     MockRequest.mock_response(method="GET", url=empty_thumb, content_bytes=b"")
-    _mock_inferrers(file_url(local_image_path(good, str(tmp_path))))
+    _mock_inferrers(local_image_path(good, str(tmp_path)).as_uri())
 
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA", "imgEmpty"]
     )
     result = inference_manager.handler(event, es_mode="private")
 
-    assert result.processed == 2
-    assert result.augmented == 1
+    assert result.processed_count == 2
+    assert result.augmented_count == 1
     assert result.download_failure_count == 1
     assert [d["_id"] for d in MockElasticsearchClient.inputs] == ["imgA"]
     reported = [
@@ -486,6 +547,265 @@ def test_handler_still_fails_on_transient_download_error(
     event = InferenceManagerEvent(
         pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["imgA"]
     )
-    with pytest.raises(ImageDownloadError):
+    with pytest.raises(InferenceFailedError, match="failed with status 503"):
         inference_manager.handler(event, es_mode="private")
     assert MockElasticsearchClient.inputs == []
+    assert _reported("failure_count") == 1
+    assert _reported("download_failure_count") == 0
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        None,
+        IncrementalWindow(
+            start_time=datetime.fromisoformat("2026-06-10T00:00:00Z"),
+            end_time=datetime.fromisoformat("2026-06-11T00:00:00Z"),
+        ),
+    ],
+)
+def test_handler_refuses_an_event_without_ids(window: IncrementalWindow | None) -> None:
+    mock_es_secrets("inferrer", PIPELINE_DATE)
+    MockElasticsearchClient.index(
+        index=f"images-initial-{PIPELINE_DATE}",
+        id="imgA",
+        document=initial_image_doc("imgA", INFO_JSON_URL),
+    )
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, window=window
+    )
+
+    with pytest.raises(ValueError, match="Window and full mode are not supported"):
+        inference_manager.handler(event, es_mode="private")
+
+    assert MockRequest.calls == []
+    assert MockElasticsearchClient.inputs == []
+    assert MockCloudwatchClient.metrics_reported == []
+
+
+def test_handler_writes_the_other_images_before_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = _seed_images(
+        tmp_path,
+        monkeypatch,
+        ["imgA", "imgBad", "imgB", "imgGone"],
+        missing=("imgGone",),
+        poisoned=("imgBad",),
+    )
+
+    with pytest.raises(InferenceFailedError, match="1 of 4 images") as raised:
+        inference_manager.handler(event, es_mode="private")
+
+    assert "imgBad" in str(raised.value)
+    assert _indexed_ids() == ["imgA", "imgB"]
+    assert _reported("augmented_count") == 2
+    assert _reported("download_failure_count") == 1
+    assert _reported("failure_count") == 1
+
+
+def test_handler_writes_the_batches_after_a_failed_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(inference_manager.ImageInferenceTransformer, "batch_size", 1)
+    event = _seed_images(
+        tmp_path,
+        monkeypatch,
+        ["imgA", "imgB", "imgC"],
+        config=inference_config(use_cache=True),
+        poisoned=("imgA",),
+    )
+
+    with pytest.raises(InferenceFailedError, match="1 of 3 images"):
+        inference_manager.handler(event, es_mode="private")
+
+    assert _indexed_ids() == ["imgB", "imgC"]
+    assert _staged_ids(event, "image_features") == ["imgB", "imgC"]
+    assert _staged_ids(event, "image_properties") == ["imgB", "imgC"]
+
+
+def test_handler_fails_when_elasticsearch_rejects_a_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = _seed_images(tmp_path, monkeypatch, ["imgA", "imgB"])
+    MockElasticsearchClient.bulk_errors = [
+        {"index": {"_id": "imgB", "error": {"type": "mapper_parsing_exception"}}}
+    ]
+
+    with pytest.raises(InferenceFailedError, match="mapper_parsing_exception"):
+        inference_manager.handler(event, es_mode="private")
+
+    assert _reported("augmented_count") == 1
+    assert _reported("failure_count") == 1
+
+
+@pytest.mark.parametrize(
+    "error_type", ["mapper_parsing_exception", "version_conflict_engine_exception"]
+)
+def test_handler_stages_cache_rows_for_a_document_elasticsearch_did_not_accept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_type: str
+) -> None:
+    event = _seed_images(
+        tmp_path,
+        monkeypatch,
+        ["imgA", "imgB"],
+        config=inference_config(use_cache=True),
+    )
+    MockElasticsearchClient.bulk_errors = [
+        {"index": {"_id": "imgB", "error": {"type": error_type}}}
+    ]
+
+    # The rejected document fails the task. The superseded one does not.
+    with contextlib.suppress(InferenceFailedError):
+        inference_manager.handler(event, es_mode="private")
+
+    assert _staged_ids(event, "image_features") == ["imgA", "imgB"]
+    assert _staged_ids(event, "image_properties") == ["imgA", "imgB"]
+
+
+def test_handler_counts_a_document_already_at_a_newer_version_as_augmented(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = _seed_images(tmp_path, monkeypatch, ["imgA", "imgB"])
+    MockElasticsearchClient.bulk_errors = [
+        {
+            "index": {
+                "_id": "imgB",
+                "error": {"type": "version_conflict_engine_exception"},
+            }
+        }
+    ]
+
+    result = inference_manager.handler(event, es_mode="private")
+
+    assert result.processed_count == 2
+    assert result.augmented_count == 2
+    assert _reported("augmented_count") == 2
+    assert _reported("failure_count") == 0
+
+
+def test_handler_stages_no_cache_rows_for_images_that_were_not_inferred(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = _seed_images(
+        tmp_path,
+        monkeypatch,
+        ["imgA", "imgBad", "imgB", "imgGone"],
+        config=inference_config(use_cache=True),
+        missing=("imgGone",),
+        poisoned=("imgBad",),
+    )
+
+    with pytest.raises(InferenceFailedError):
+        inference_manager.handler(event, es_mode="private")
+
+    assert _indexed_ids() == ["imgA", "imgB"]
+    assert _staged_ids(event, "image_features") == ["imgA", "imgB"]
+    assert _staged_ids(event, "image_properties") == ["imgA", "imgB"]
+
+
+def test_handler_stages_what_it_indexed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = _seed_images(
+        tmp_path, monkeypatch, ["imgA"], config=inference_config(use_cache=True)
+    )
+
+    inference_manager.handler(event, es_mode="private")
+
+    (indexed,) = MockElasticsearchClient.inputs
+    state = indexed["_source"]["state"]
+    sha256 = hashlib.sha256(_thumbnail("imgA")).hexdigest()
+    assert state["thumbnailSha256"] == sha256
+
+    (features,) = staged_rows(staging_s3_prefix(event, "image_features"))
+    (properties,) = staged_rows(staging_s3_prefix(event, "image_properties"))
+    assert features["model_identity"] == VGG16
+    assert features["features"] == pytest.approx(state["inferredData"]["features"])
+    assert properties["palette_embedding"] == pytest.approx(
+        state["inferredData"]["paletteEmbedding"]
+    )
+    assert properties["average_color_hex"] == state["inferredData"]["averageColorHex"]
+    assert properties["aspect_ratio"] == state["inferredData"]["aspectRatio"]
+    for row in (features, properties):
+        assert row["thumbnail_url"] == thumbnail_url("imgA")
+        assert row["thumbnail_sha256"] == sha256
+        assert row["inferred_at"] == datetime.fromisoformat(state["inferredTime"])
+
+
+def test_handler_fails_when_cache_rows_cannot_be_staged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = _seed_images(
+        tmp_path, monkeypatch, ["imgA"], config=inference_config(use_cache=True)
+    )
+
+    def fail(table: object, s3_file_uri: str) -> None:
+        raise OSError("access denied")
+
+    monkeypatch.setattr("core.sinks.table_to_s3_parquet", fail)
+
+    with pytest.raises(OSError, match="access denied"):
+        inference_manager.handler(event, es_mode="private")
+
+    # The document is indexed before its rows are staged.
+    assert _indexed_ids() == ["imgA"]
+
+
+def test_handler_stops_at_the_batch_whose_cache_rows_cannot_be_staged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(inference_manager.ImageInferenceTransformer, "batch_size", 1)
+    event = _seed_images(
+        tmp_path,
+        monkeypatch,
+        ["imgA", "imgB", "imgC"],
+        config=inference_config(use_cache=True),
+    )
+    writes: list[str] = []
+
+    def fail_on_the_fourth_write(table: pa.Table, s3_file_uri: str) -> None:
+        writes.append(s3_file_uri)
+        if len(writes) == 4:
+            raise OSError("access denied")
+        table_to_s3_parquet(table, s3_file_uri)
+
+    monkeypatch.setattr("core.sinks.table_to_s3_parquet", fail_on_the_fourth_write)
+
+    with pytest.raises(OSError, match="access denied"):
+        inference_manager.handler(event, es_mode="private")
+
+    # The first batch is whole. The second is indexed and half staged. The third is not started.
+    assert len(_indexed_ids()) == 2
+    assert len(_staged_ids(event, "image_features")) == 2
+    assert len(_staged_ids(event, "image_properties")) == 1
+    thumbnail_urls = {thumbnail_url(image_id) for image_id in event.ids or []}
+    downloads = [c for c in MockRequest.calls if c["url"] in thumbnail_urls]
+    assert len(downloads) == 2
+    assert MockCloudwatchClient.metrics_reported == []
+
+
+def test_handler_warns_about_ids_missing_from_the_initial_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    event = _seed_images(tmp_path, monkeypatch, ["imgA"])
+    event.ids = ["imgA", "imgMissing"]
+
+    result = inference_manager.handler(event, es_mode="private")
+
+    assert result.processed_count == 1
+    assert result.augmented_count == 1
+    assert result.failure_count == 0
+    (warning,) = [r for r in caplog.records if "Initial images not found" in r.message]
+    assert "imgMissing" in warning.message
+    assert "imgA" not in warning.message
+
+
+def test_handler_does_not_warn_when_every_id_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    event = _seed_images(tmp_path, monkeypatch, ["imgA"])
+
+    inference_manager.handler(event, es_mode="private")
+
+    assert "Initial images not found" not in caplog.text

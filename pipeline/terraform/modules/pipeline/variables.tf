@@ -158,7 +158,15 @@ variable "image_inference" {
     palette_encoder_version = optional(string, "palette-v1")
   })
   default     = {}
-  description = "How this pipeline date infers image data. `aspect_ratio_in_process` and `palette_in_process` each make the inference manager compute that value itself, and the task then has no sidecar for it. `model_identity` and `palette_encoder_version` name the feature model and the palette encoder the date uses. `use_cache` makes find work split the images by the inference cache, reading the rows of those versions."
+  description = <<-EOT
+    How this pipeline date infers image data.
+    - `aspect_ratio_in_process`, `palette_in_process`: the inference manager computes the value
+      itself, and the task has no sidecar for it.
+    - `model_identity`, `palette_encoder_version`: the feature model and the palette encoder the
+      date uses.
+    - `use_cache`: find work splits the images by the inference cache, reading the rows of those
+      versions, and the inference manager stages its new rows for the cache in S3.
+  EOT
 
   validation {
     condition     = !var.image_inference.use_cache

@@ -67,3 +67,34 @@ class TestErrors:
             ("bad1", "transform"),
             ("row1", "index"),
         ]
+
+
+class _BatchSink:
+    """Accepts every document and keeps the ids of each batch it is given."""
+
+    def __init__(self) -> None:
+        self.batches: list[list[str]] = []
+
+    def write(self, documents: list[Document]) -> WriteResult:
+        self.batches.append([document.target_id for document in documents])
+        return WriteResult(accepted=list(documents))
+
+
+class _SmallBatchTransformer(_RowTransformer):
+    batch_size = 2
+
+
+class TestBatches:
+    def test_a_transformer_writes_batches_of_its_own_batch_size(self) -> None:
+        sink = _BatchSink()
+
+        _SmallBatchTransformer(["row1", "row2", "row3"]).stream_to(sink)
+
+        assert sink.batches == [["row1", "row2"], ["row3"]]
+
+    def test_the_default_batch_size_holds_many_rows(self) -> None:
+        sink = _BatchSink()
+
+        _RowTransformer(["row1", "row2", "row3"]).stream_to(sink)
+
+        assert sink.batches == [["row1", "row2", "row3"]]

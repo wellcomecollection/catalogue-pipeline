@@ -103,6 +103,12 @@ def table_from_s3_parquet(s3_file_uri: str, columns: list[str]) -> pa.Table:
         return pq.read_table(f, columns=columns)
 
 
+def table_to_s3_parquet(table: pa.Table, s3_file_uri: str) -> None:
+    transport_params = {"client": boto3.client("s3")}
+    with smart_open.open(s3_file_uri, "wb", transport_params=transport_params) as f:
+        pq.write_table(table, f)
+
+
 def df_to_s3_parquet(df: pl.DataFrame, s3_file_uri: str) -> None:
     transport_params = {"client": boto3.client("s3")}
     with smart_open.open(s3_file_uri, "wb", transport_params=transport_params) as f:

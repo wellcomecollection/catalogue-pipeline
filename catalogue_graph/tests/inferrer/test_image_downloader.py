@@ -6,10 +6,10 @@ from _pytest.monkeypatch import MonkeyPatch
 
 from inferrer import image_downloader
 from inferrer.image_downloader import (
-    ImageDownloadError,
+    PermanentImageDownloadError,
+    TransientImageDownloadError,
     delete_image,
     download_image,
-    file_url,
     get_thumbnail_url,
     local_image_path,
     save_image,
@@ -70,7 +70,6 @@ def test_save_then_delete_cleans_up_directory(tmp_path: Path) -> None:
     assert content == b"jpeg-bytes"
     assert path == local_image_path(image, str(tmp_path))
     assert path.read_bytes() == b"jpeg-bytes"
-    assert file_url(path).startswith("file://")
 
     delete_image(path, str(tmp_path))
     assert not path.exists()
@@ -83,7 +82,7 @@ def test_download_raises_without_iiif_location(tmp_path: Path) -> None:
     doc = initial_image_doc("imgA", "http://x")
     doc["locations"][0]["locationType"] = {"id": "online-resource"}
     image = InitialImage.model_validate(doc)
-    with pytest.raises(ImageDownloadError):
+    with pytest.raises(PermanentImageDownloadError):
         download_image(image, timeout=5)
 
 
@@ -118,13 +117,11 @@ def test_download_does_not_retry_an_empty_200_body(
     image = make_initial_image("imgA", "http://iiif.test/image/imgA/info.json")
     state = _patch_get_sequence(monkeypatch, [MockResponse(200, content=b"")])
 
-    with pytest.raises(ImageDownloadError, match="empty body") as excinfo:
+    with pytest.raises(PermanentImageDownloadError, match="empty body"):
         download_image(image, timeout=5)
 
     # One attempt only: CloudFront would serve the same cached body to a retry.
     assert state["calls"] == 1
-    # Not transient, so the manager skips and counts it rather than failing the task.
-    assert not isinstance(excinfo.value, image_downloader._TransientImageDownloadError)
 
 
 def test_download_raises_after_exhausting_transient_retries(
@@ -134,9 +131,8 @@ def test_download_raises_after_exhausting_transient_retries(
     image = make_initial_image("imgA", "http://iiif.test/image/imgA/info.json")
     state = _patch_get_sequence(monkeypatch, [MockResponse(503)] * 3)
 
-    # After the retries are exhausted, `backoff` re-raises the last transient
-    # error (a `_TransientImageDownloadError`, which is an `ImageDownloadError`).
-    with pytest.raises(ImageDownloadError, match="status 503"):
+    # After the retries are exhausted, `backoff` re-raises the last transient error.
+    with pytest.raises(TransientImageDownloadError, match="status 503"):
         download_image(image, timeout=5)
     assert state["calls"] == 3
 
@@ -147,6 +143,6 @@ def test_download_does_not_retry_permanent_status(
     image = make_initial_image("imgA", "http://iiif.test/image/imgA/info.json")
     state = _patch_get_sequence(monkeypatch, [MockResponse(404)])
 
-    with pytest.raises(ImageDownloadError, match="status 404"):
+    with pytest.raises(PermanentImageDownloadError, match="status 404"):
         download_image(image, timeout=5)
     assert state["calls"] == 1

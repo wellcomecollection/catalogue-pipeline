@@ -1,10 +1,4 @@
-"""Download IIIF images at thumbnail size for inference and clean them up afterwards.
-
-Ports `inference_manager/.../services/ImageDownloader.scala`. We request the
-`iiif-image` location at 400x400, write it to a per-image directory under a
-shared root, hand the inferrers a `file://` URL, and delete the file (and its
-now-empty directory) once inference is done.
-"""
+"""Download IIIF images at thumbnail size for inference and clean them up afterwards."""
 
 from __future__ import annotations
 
@@ -24,10 +18,7 @@ INFO_JSON = "info.json"
 # A size IIIF keeps a derivative for, so the request is served without a render.
 THUMBNAIL_SUFFIX = "full/!400,400/0/default.jpg"
 
-# Transient HTTP statuses worth retrying: gateway/overload errors from the IIIF
-# image API that typically clear on a retry. A single un-retried 502 here
-# fails the whole all-or-nothing inference task (and, with the state machine's
-# fail-fast Map, can abort an entire run), so retry these rather than failing.
+# Statuses from the IIIF image API that typically clear on a retry.
 TRANSIENT_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 MAX_DOWNLOAD_ATTEMPTS = int(os.environ.get("IMAGE_DOWNLOAD_MAX_ATTEMPTS", "4"))
 DOWNLOAD_BACKOFF_SECONDS = float(
@@ -35,18 +26,12 @@ DOWNLOAD_BACKOFF_SECONDS = float(
 )
 
 
-class ImageDownloadError(Exception):
-    pass
+class PermanentImageDownloadError(Exception):
+    """A download failure that a retry cannot fix, such as a 404 or an empty body."""
 
 
-class _TransientImageDownloadError(ImageDownloadError):
-    """A retryable download failure (a transient HTTP status).
-
-    Subclasses `ImageDownloadError` so that, once the `backoff` retries are
-    exhausted and this propagates, callers catching `ImageDownloadError` still
-    handle it. The inference manager re-raises this rather than skipping, so a
-    retry-exhausted transient failure fails the whole task.
-    """
+class TransientImageDownloadError(Exception):
+    """A download failure with a transient HTTP status, which is retried."""
 
 
 def _to_thumbnail_url(url: str) -> str:
@@ -72,48 +57,36 @@ def local_image_path(image: InitialImage, root: str) -> Path:
     return Path(root, image.state.id(), "default.jpg").resolve()
 
 
-def file_url(path: Path) -> str:
-    # Matches the Scala `Uri.from(scheme = "file", path = ...)` -> file:///...
-    return path.as_uri()
-
-
 @backoff.on_exception(
     backoff.expo,
-    (_TransientImageDownloadError, requests.exceptions.RequestException),
+    (TransientImageDownloadError, requests.exceptions.RequestException),
     max_tries=lambda: MAX_DOWNLOAD_ATTEMPTS,
     factor=DOWNLOAD_BACKOFF_SECONDS,
 )
 def _fetch_image(url: str, timeout: float) -> requests.Response:
-    """GET the image, retrying transient failures with exponential backoff.
-
-    The `backoff` decorator retries transient HTTP statuses (raised as
-    `_TransientImageDownloadError`) and transport errors
-    (`requests.exceptions.RequestException`); a non-transient bad status (e.g.
-    404) raises `ImageDownloadError` immediately since retrying will not help.
-    """
+    """GET the image, retrying transient failures."""
     response = requests.get(url, timeout=timeout)
     if response.status_code == 200:
-        # The IIIF image server intermittently answers 200 with an empty body,
-        # which CloudFront then caches for `s-maxage` (28 days), so a retry would
-        # only re-read it. Permanent like a 404: skipped, counted, alarmed, rather
-        # than written to disk to fail as an opaque 500 inside the sidecars.
+        # The IIIF image server sometimes answers 200 with an empty body, which
+        # CloudFront caches for 28 days, so a retry reads the same response. An empty
+        # file would otherwise fail inside the sidecars with an unexplained 500.
         if not response.content:
-            raise ImageDownloadError(
+            raise PermanentImageDownloadError(
                 f"Image request for {url} returned 200 with an empty body"
             )
         return response
 
     message = f"Image request for {url} failed with status {response.status_code}"
     if response.status_code in TRANSIENT_STATUS_CODES:
-        raise _TransientImageDownloadError(message)
-    raise ImageDownloadError(message)
+        raise TransientImageDownloadError(message)
+    raise PermanentImageDownloadError(message)
 
 
 def download_image(image: InitialImage, timeout: float) -> bytes:
     """The thumbnail bytes of the image."""
     url = get_thumbnail_url(image)
     if url is None:
-        raise ImageDownloadError(
+        raise PermanentImageDownloadError(
             f"Could not extract an image URL from locations on image "
             f"{image.state.source_identifier}"
         )

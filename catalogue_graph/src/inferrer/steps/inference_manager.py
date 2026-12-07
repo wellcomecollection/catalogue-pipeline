@@ -2,15 +2,19 @@
 """Image inference manager (Python port of the Scala `inference_manager`).
 
 Runs as an ECS task launched by the image-inferrer state machine. Given a
-partition of image ids, it retrieves the `Image[Initial]` documents, downloads
+partition of image ids, it reads the `Image[Initial]` documents, downloads
 the IIIF thumbnail for each, calls the inferrer sidecars over localhost and
 computes the palette and aspect ratio itself where the pipeline date is set to,
-assembles `InferredData`, and bulk-writes `Image[Augmented]` documents to the
-`images-augmented` index. An image is only indexed if every inferrer gives a result.
+assembles `InferredData`, and writes `Image[Augmented]` documents to the
+`images-augmented` index in batches. With the inference cache in use, it also
+stages each batch's cache rows in S3. An image is only written if every
+inferrer gives a result. The task fails after writing every batch if any image
+failed for a reason other than a missing asset.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from argparse import ArgumentParser
@@ -18,27 +22,26 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 import structlog
-from elasticsearch import Elasticsearch
 from PIL import Image
 
+from core.sinks import ElasticsearchSink, Sink
 from inferrer.adapters import FEATURE_VECTOR_SIZE, call_inferrer
 from inferrer.aspect_ratio import aspect_ratio
+from inferrer.cache.staging import staging_sinks
 from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import (
-    ImageDownloadError,
-    _TransientImageDownloadError,
     delete_image,
     download_image,
-    file_url,
     save_image,
 )
 from inferrer.models import (
     InferenceManagerEvent,
-    InferenceManagerResult,
     InitialImage,
 )
 from inferrer.palette import palette
 from inferrer.reporting import InferenceReport
+from inferrer.source import ImagesInitialDocumentSource
+from inferrer.transformer import ImageInferenceTransformer
 from ingestor.models.augmented.image import (
     AugmentedImage,
     AugmentedImageState,
@@ -48,12 +51,8 @@ from utils.argparse import add_pipeline_event_args, validate_es_mode_for_writes
 from utils.aws import pydantic_from_s3_json
 from utils.elasticsearch import (
     ElasticsearchMode,
-    generate_operations,
     get_client,
     get_images_augmented_index_name,
-    get_images_initial_index_name,
-    index_es_batch,
-    mget_es,
 )
 from utils.logger import ExecutionContext, setup_logging
 from utils.steps import ecs_handler
@@ -74,8 +73,7 @@ class PoisonedImageError(Exception):
     """Raised when an image cannot be read, or inference would produce an incomplete
     (poisoned) augmented doc.
 
-    We fail the task rather than indexing a document with empty features, an
-    empty palette, or a missing aspect ratio / average colour.
+    The image is not indexed, and the task fails after writing the other images.
     """
 
 
@@ -100,38 +98,22 @@ def validate_inferred(image_id: str, inferred: InferredData) -> None:
         )
 
 
-def retrieve_initial_images(
-    es_client: Elasticsearch, index_name: str, ids: list[str]
-) -> list[InitialImage]:
-    if not ids:
-        return []
-
-    response = mget_es(es_client, index_name, ids)
-    images = []
-    for doc in response["docs"]:
-        if doc.get("found"):
-            images.append(InitialImage.model_validate(doc["_source"]))
-        else:
-            logger.warning(
-                "Initial image not found", image_id=doc.get("_id"), index=index_name
-            )
-    return images
+class InferenceFailedError(Exception):
+    """Raised after every batch is written, when any image in the partition failed."""
 
 
-def _build_augmented(image: InitialImage, inferred: InferredData) -> AugmentedImage:
+def _build_augmented(
+    image: InitialImage, inferred: InferredData, thumbnail_sha256: str
+) -> AugmentedImage:
+    now = datetime.now(UTC)
     state = AugmentedImageState(
-        canonical_id=image.state.canonical_id,
-        source_identifier=image.state.source_identifier,
+        **dict(image.state),
         inferred_data=inferred,
-        augmented_time=convert_datetime_to_utc_iso(datetime.now(UTC)),
+        augmented_time=convert_datetime_to_utc_iso(now),
+        thumbnail_sha256=thumbnail_sha256,
+        inferred_time=now,
     )
-    return AugmentedImage(
-        state=state,
-        source=image.source,
-        locations=image.locations,
-        version=image.version,
-        modified_time=image.modified_time,
-    )
+    return AugmentedImage(**{**dict(image), "state": state})
 
 
 def _infer_in_process(image_id: str, image_bytes: bytes) -> dict:
@@ -159,7 +141,7 @@ def augment_image(image: InitialImage) -> AugmentedImage:
     path = save_image(image, image_bytes, IMAGES_ROOT)
     try:
         partial: dict = {"features": [], "palette_embedding": []}
-        url = file_url(path)
+        url = path.as_uri()
         sidecars = INFERENCE_CONFIG.sidecars
         with ThreadPoolExecutor(max_workers=len(sidecars)) as pool:
             for result in pool.map(
@@ -170,7 +152,8 @@ def augment_image(image: InitialImage) -> AugmentedImage:
         partial.update(_infer_in_process(image.state.id(), image_bytes))
         inferred = InferredData(**partial)
         validate_inferred(image.state.id(), inferred)
-        return _build_augmented(image, inferred)
+        thumbnail_sha256 = hashlib.sha256(image_bytes).hexdigest()
+        return _build_augmented(image, inferred, thumbnail_sha256)
     finally:
         delete_image(path, IMAGES_ROOT)
 
@@ -179,78 +162,56 @@ def handler(
     event: InferenceManagerEvent,
     execution_context: ExecutionContext | None = None,
     es_mode: ElasticsearchMode = "private",
-) -> InferenceManagerResult:
+) -> InferenceReport:
     setup_logging(execution_context)
 
-    ids = event.ids or []
+    # A task augments one partition of ids from find work. Without ids, the source
+    # would read every image in the event's window, or the whole index.
+    if not event.ids:
+        raise ValueError(
+            "The inference manager only supports ids mode. "
+            "Window and full mode are not supported."
+        )
     logger.info(
         "Received event",
         pipeline_date=event.pipeline_date,
-        image_count=len(ids),
+        image_count=len(event.ids),
     )
 
     es_client = get_client("inferrer", event.pipeline_date, es_mode)
-    initial_index = get_images_initial_index_name(event)
-    augmented_index = get_images_augmented_index_name(event)
+    source = ImagesInitialDocumentSource(event, es_client)
 
-    images = retrieve_initial_images(es_client, initial_index, ids)
-
-    # All-or-nothing, with one carve-out: an image whose asset permanently fails
-    # to download (e.g. a 404) is skipped and counted, since it would otherwise
-    # deterministically block every other image in the task on each retry. Any
-    # transient download error, inferrer failure, or poisoned doc still fails
-    # the whole task. We never index a partial/poisoned batch.
-    def augment_or_skip(image: InitialImage) -> AugmentedImage | None:
-        try:
-            return augment_image(image)
-        except _TransientImageDownloadError:
-            raise
-        except ImageDownloadError as e:
-            logger.warning(
-                "Skipping image whose asset cannot be downloaded",
-                image_id=image.state.canonical_id,
-                error=str(e),
-            )
-            return None
+    sinks: list[Sink] = [
+        ElasticsearchSink(es_client, get_images_augmented_index_name(event))
+    ]
+    if INFERENCE_CONFIG.use_cache:
+        sinks.extend(staging_sinks(event, INFERENCE_CONFIG))
 
     with ThreadPoolExecutor(max_workers=IMAGE_PARALLELISM) as pool:
-        results = list(pool.map(augment_or_skip, images))
-    augmented = [a for a in results if a is not None]
-    download_failure_count = len(results) - len(augmented)
+        transformer = ImageInferenceTransformer(source, pool, augment_image)
+        result = transformer.stream_to_many(*sinks)[0]
 
-    for image in augmented:
-        if image.state.augmented_time is None:
-            raise PoisonedImageError(
-                f"augmented_time missing for image {image.get_id()}"
-            )
+    missing_ids = sorted(set(event.ids) - transformer.processed_ids)
+    if missing_ids:
+        logger.warning("Initial images not found", image_ids=missing_ids)
 
-    operations = list(generate_operations(augmented_index, augmented))
-    if operations:
-        _, es_errors = index_es_batch(es_client, operations)
-        if es_errors:
-            logger.error(
-                "Bulk indexing errors encountered",
-                total_errors=len(es_errors),
-                first_errors=es_errors[:5],
-            )
-            raise RuntimeError(f"Bulk indexing failed with {len(es_errors)} error(s)")
-
-    logger.info(
-        "Inference complete",
-        processed=len(images),
-        augmented=len(augmented),
-        download_failures=download_failure_count,
-    )
-    InferenceReport(
+    report = InferenceReport(
         pipeline_date=event.pipeline_date,
-        augmented_count=len(augmented),
-        download_failure_count=download_failure_count,
-    ).publish()
-    return InferenceManagerResult(
-        processed=len(images),
-        augmented=len(augmented),
-        download_failure_count=download_failure_count,
+        processed_count=transformer.processed_count,
+        augmented_count=len(result.accepted_ids) + len(result.superseded_ids),
+        download_failure_count=transformer.download_failure_count,
+        failure_count=len(result.errors),
     )
+    logger.info("Inference complete", **report.model_dump(exclude_none=True))
+    report.publish()
+
+    if report.failure_count:
+        raise InferenceFailedError(
+            f"{report.failure_count} of {report.processed_count} images could not be "
+            f"augmented, first errors: {result.errors[:5]}"
+        )
+
+    return report
 
 
 def event_validator(raw_input: str) -> InferenceManagerEvent:
