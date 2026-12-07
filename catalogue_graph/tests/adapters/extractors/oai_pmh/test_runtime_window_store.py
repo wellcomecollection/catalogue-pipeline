@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
-from adapters.extractors.oai_pmh import runtime as runtime_module
 from adapters.extractors.oai_pmh.runtime import OAIPMHRuntimeConfig
+from adapters.utils import iceberg as iceberg_module
 
 
 @pytest.fixture
@@ -19,8 +19,8 @@ def created(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         calls.append(create_if_not_exists)
         return object()
 
-    monkeypatch.setattr(runtime_module, "get_rest_api_table", record)
-    monkeypatch.setattr(runtime_module, "get_local_table", record)
+    monkeypatch.setattr(iceberg_module, "get_rest_api_table", record)
+    monkeypatch.setattr(iceberg_module, "get_local_table", record)
     return calls
 
 

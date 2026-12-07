@@ -17,6 +17,7 @@ from pyiceberg.table import Table as IcebergTable
 import id_minter.pruner as pruner
 from adapters.utils.iceberg import LocalIcebergTableConfig, get_local_table
 from adapters.utils.iceberg_lookup import IcebergSnapshotReader
+from id_minter.iceberg import WORKS_IDENTIFIED_TABLE
 from id_minter.pruner import COMMIT_BACKOFF_MAX_TIME, prune
 from id_minter.reporting import PrunerReport
 from id_minter.schemata import (
@@ -378,7 +379,7 @@ class TestPrunerStep:
     ) -> None:
         _append(table, _row("aaaa0001", version=1), _row("aaaa0002", version=1))
         _append(table, _row("aaaa0001", version=2, minutes=1))
-        monkeypatch.setattr(pruner_step, "get_works_identified_table", lambda _: table)
+        monkeypatch.setattr(WORKS_IDENTIFIED_TABLE, "get_table", lambda _: table)
         reports: list[PrunerReport] = []
         monkeypatch.setattr(
             PrunerReport, "publish", lambda report: reports.append(report)
@@ -401,7 +402,7 @@ class TestPrunerStep:
         def missing_table(_: bool) -> IcebergTable:
             raise NoSuchTableError("works_identified")
 
-        monkeypatch.setattr(pruner_step, "get_works_identified_table", missing_table)
+        monkeypatch.setattr(WORKS_IDENTIFIED_TABLE, "get_table", missing_table)
         reports: list[PrunerReport] = []
         monkeypatch.setattr(
             PrunerReport, "publish", lambda report: reports.append(report)

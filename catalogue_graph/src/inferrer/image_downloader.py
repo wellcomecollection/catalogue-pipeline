@@ -17,6 +17,7 @@ import requests
 
 from inferrer.models import InitialImage
 from ingestor.models.augmented.image import BaseImage
+from models.pipeline.location import DigitalLocation
 
 IIIF_IMAGE_LOCATION_TYPE = "iiif-image"
 INFO_JSON = "info.json"
@@ -56,11 +57,15 @@ def _to_thumbnail_url(url: str) -> str:
     return url
 
 
-def get_thumbnail_url(image: BaseImage) -> str | None:
-    for location in image.locations:
+def thumbnail_url_of(locations: list[DigitalLocation]) -> str | None:
+    for location in locations:
         if location.location_type.id == IIIF_IMAGE_LOCATION_TYPE:
             return _to_thumbnail_url(location.url)
     return None
+
+
+def get_thumbnail_url(image: BaseImage) -> str | None:
+    return thumbnail_url_of(image.locations)
 
 
 def local_image_path(image: InitialImage, root: str) -> Path:

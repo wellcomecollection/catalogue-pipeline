@@ -26,6 +26,7 @@ from inferrer.steps.inference_manager import (
 from ingestor.models.augmented.image import InferredData
 from tests.inferrer.factories import (
     encode_floats,
+    inference_config,
     initial_image_doc,
     make_initial_image,
 )
@@ -203,7 +204,7 @@ def test_handler_computes_the_aspect_ratio_in_process(
         tmp_path,
         monkeypatch,
         _jpeg(400, 200),
-        ImageInferenceConfig(aspect_ratio_in_process=True),
+        inference_config(aspect_ratio_in_process=True),
     )
 
     event = InferenceManagerEvent(
@@ -223,7 +224,7 @@ def test_handler_computes_the_palette_in_process(
         tmp_path,
         monkeypatch,
         _jpeg(400, 200),
-        ImageInferenceConfig(palette_in_process=True),
+        inference_config(palette_in_process=True),
     )
 
     event = InferenceManagerEvent(
@@ -246,7 +247,7 @@ def test_handler_calls_only_the_feature_sidecar_when_the_rest_is_in_process(
         tmp_path,
         monkeypatch,
         _jpeg(400, 200),
-        ImageInferenceConfig(aspect_ratio_in_process=True, palette_in_process=True),
+        inference_config(aspect_ratio_in_process=True, palette_in_process=True),
     )
 
     event = InferenceManagerEvent(
@@ -267,9 +268,9 @@ def test_handler_calls_only_the_feature_sidecar_when_the_rest_is_in_process(
 @pytest.mark.parametrize(
     "config",
     [
-        ImageInferenceConfig(aspect_ratio_in_process=True),
-        ImageInferenceConfig(palette_in_process=True),
-        ImageInferenceConfig(aspect_ratio_in_process=True, palette_in_process=True),
+        inference_config(aspect_ratio_in_process=True),
+        inference_config(palette_in_process=True),
+        inference_config(aspect_ratio_in_process=True, palette_in_process=True),
     ],
 )
 def test_handler_fails_on_an_image_that_cannot_be_opened(
@@ -290,7 +291,7 @@ def test_handler_fails_on_a_truncated_image(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     truncated = _jpeg(400, 200)[:400]
-    config = ImageInferenceConfig(palette_in_process=True)
+    config = inference_config(palette_in_process=True)
     _seed_image_for_in_process_inference(tmp_path, monkeypatch, truncated, config)
 
     event = InferenceManagerEvent(

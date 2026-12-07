@@ -17,7 +17,7 @@ from core.sinks import ElasticsearchSink, IcebergSink, Sink
 from core.transformer import SinkResult
 from id_minter.config import ID_MINTER_CONFIG, IdMinterConfig
 from id_minter.database import apply_migrations
-from id_minter.iceberg import get_works_identified_table
+from id_minter.iceberg import WORKS_IDENTIFIED_TABLE
 from id_minter.id_minting_source import IdMintingSource
 from id_minter.id_minting_transformer import IdMintingTransformer
 from id_minter.models.identifier import IdResolver
@@ -72,7 +72,7 @@ def build_runtime(
     res = resolver or MintingResolver(cfg)
     iceberg_table = None
     if cfg.enable_iceberg_writes and load_iceberg_table:
-        iceberg_table = get_works_identified_table(
+        iceberg_table = WORKS_IDENTIFIED_TABLE.get_table(
             use_rest_api_table=iceberg_table_mode == "rest",
             create_if_not_exists=True,
         )

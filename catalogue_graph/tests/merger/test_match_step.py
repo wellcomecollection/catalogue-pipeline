@@ -9,6 +9,7 @@ from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.table import Table as IcebergTable
 
+from id_minter.iceberg import WORKS_IDENTIFIED_TABLE
 from id_minter.schemata import WORKS_IDENTIFIED_ICEBERG_SCHEMA
 from merger import components as storage
 from merger.models.step_events import MatchEvent, MergeGroupEvent
@@ -38,7 +39,7 @@ def run(
     monkeypatch: pytest.MonkeyPatch, event: MatchEvent = EVENT, snapshot_id: int = 7
 ) -> match.MatchResult:
     table = iceberg_table(works(GRAPH), snapshot_id)
-    monkeypatch.setattr(match, "get_works_identified_table", lambda use_rest: table)
+    monkeypatch.setattr(WORKS_IDENTIFIED_TABLE, "get_table", lambda use_rest: table)
     monkeypatch.setattr(storage, "df_from_s3_parquet", read_like_s3)
     return match.handler(event)
 
@@ -129,7 +130,7 @@ def test_an_empty_table_reports_nothing_changed(
     table = catalog.create_table("ns.works", schema=WORKS_IDENTIFIED_ICEBERG_SCHEMA)
     if appended:
         table.append(table.schema().as_arrow().empty_table())
-    monkeypatch.setattr(match, "get_works_identified_table", lambda use_rest: table)
+    monkeypatch.setattr(WORKS_IDENTIFIED_TABLE, "get_table", lambda use_rest: table)
     monkeypatch.setattr(storage, "df_from_s3_parquet", read_like_s3)
 
     result = match.handler(EVENT)
@@ -148,7 +149,7 @@ def test_a_missing_table_reports_nothing_changed(
     def missing_table(use_rest: bool) -> IcebergTable:
         raise NoSuchTableError("works_identified")
 
-    monkeypatch.setattr(match, "get_works_identified_table", missing_table)
+    monkeypatch.setattr(WORKS_IDENTIFIED_TABLE, "get_table", missing_table)
     monkeypatch.setattr(storage, "df_from_s3_parquet", read_like_s3)
 
     result = match.handler(EVENT)
@@ -165,7 +166,7 @@ def test_a_missing_table_fails_when_a_baseline_exists(
         raise NoSuchTableError("works_identified")
 
     MockSmartOpen.mock_s3_parquet_file(EVENT.baseline_s3_uri, components({"A": "A"}))
-    monkeypatch.setattr(match, "get_works_identified_table", missing_table)
+    monkeypatch.setattr(WORKS_IDENTIFIED_TABLE, "get_table", missing_table)
     monkeypatch.setattr(storage, "df_from_s3_parquet", read_like_s3)
 
     with pytest.raises(NoSuchTableError):

@@ -9,9 +9,7 @@ from pyiceberg.table import Table as IcebergTable
 from adapters.utils.iceberg_lookup import IcebergSnapshotReader
 from inferrer.cache.schemata import (
     CACHE_LATEST_ROW_ORDER,
-    FEATURES_VERSION_COLUMN,
     ID_BUCKET_FIELD,
-    IMAGE_PROPERTIES_VERSION_COLUMN,
     id_bucket,
     partition_spec,
 )
@@ -40,19 +38,26 @@ class CacheReader:
         self.version = version
         self.snapshot_reader = IcebergSnapshotReader(table, "id", snapshot_id)
 
-    def read_keys(self) -> pl.DataFrame:
-        """The id, thumbnail URL and written time of every image."""
-        return self._read(columns=KEY_COLUMNS)
+    def read_keys(self, ids: Iterable[str] | None = None) -> pl.DataFrame:
+        """The id, thumbnail URL and written time of the given images, or of all images."""
+        if ids is None:
+            return self._read(columns=KEY_COLUMNS)
+        return self._read_ids(ids, columns=KEY_COLUMNS)
 
     def read_rows(self, ids: Iterable[str]) -> pl.DataFrame:
         """The whole row of each of these images that has one."""
-        image_ids = list(ids)
-        buckets = {id_bucket(image_id) for image_id in image_ids}
-        return self._read(ids=image_ids, buckets=buckets)
+        return self._read_ids(ids)
 
     def read_bucket(self, bucket: int) -> pl.DataFrame:
         """The whole row of every image in one id bucket."""
         return self._read(buckets={bucket})
+
+    def _read_ids(
+        self, ids: Iterable[str], columns: Sequence[str] | None = None
+    ) -> pl.DataFrame:
+        image_ids = list(ids)
+        buckets = {id_bucket(image_id) for image_id in image_ids}
+        return self._read(columns=columns, ids=image_ids, buckets=buckets)
 
     def _read(
         self,
@@ -69,19 +74,3 @@ class CacheReader:
             latest_by=CACHE_LATEST_ROW_ORDER,
             partition=partition,
         )
-
-
-def features_reader(
-    table: IcebergTable, model_identity: str, snapshot_id: int | None = None
-) -> CacheReader:
-    """A reader of one model identity's rows at the given snapshot, or the current one."""
-    return CacheReader(table, FEATURES_VERSION_COLUMN, model_identity, snapshot_id)
-
-
-def image_properties_reader(
-    table: IcebergTable, palette_encoder_version: str, snapshot_id: int | None = None
-) -> CacheReader:
-    """A reader of one palette encoder version's rows at the given snapshot, or the current one."""
-    return CacheReader(
-        table, IMAGE_PROPERTIES_VERSION_COLUMN, palette_encoder_version, snapshot_id
-    )

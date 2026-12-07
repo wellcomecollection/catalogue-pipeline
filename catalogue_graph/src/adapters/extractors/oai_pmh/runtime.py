@@ -21,10 +21,9 @@ from adapters.models.config import AdapterConfig
 from adapters.utils.adapter_store import AdapterStore
 from adapters.utils.iceberg import (
     IcebergTable,
+    IcebergTableBuilder,
     LocalIcebergTableConfig,
     RestApiIcebergTableConfig,
-    get_local_table,
-    get_rest_api_table,
 )
 from adapters.utils.window_store import (
     WindowStore,
@@ -145,12 +144,11 @@ class OAIPMHRuntimeConfig(ABC):
         create_if_not_exists: bool = True,
     ) -> IcebergTable:
         """Build the Iceberg table for storing harvested records."""
-        if use_rest_api_table:
-            return get_rest_api_table(
-                self._config.rest_api_iceberg_config, create_if_not_exists
-            )
-
-        return get_local_table(self._config.local_iceberg_config, create_if_not_exists)
+        builder = IcebergTableBuilder(
+            local=self._config.local_iceberg_config,
+            rest_api=self._config.rest_api_iceberg_config,
+        )
+        return builder.get_table(use_rest_api_table, create_if_not_exists)
 
     def _build_window_status_table(
         self,
@@ -159,14 +157,11 @@ class OAIPMHRuntimeConfig(ABC):
         create_if_not_exists: bool = True,
     ) -> IcebergTable:
         """Build the Iceberg table for tracking window status."""
-        if use_rest_api_table:
-            return get_rest_api_table(
-                self._config.rest_api_window_status_iceberg_config, create_if_not_exists
-            )
-
-        return get_local_table(
-            self._config.local_window_status_iceberg_config, create_if_not_exists
+        builder = IcebergTableBuilder(
+            local=self._config.local_window_status_iceberg_config,
+            rest_api=self._config.rest_api_window_status_iceberg_config,
         )
+        return builder.get_table(use_rest_api_table, create_if_not_exists)
 
     def build_window_store(
         self, *, use_rest_api_table: bool = True, create_if_not_exists: bool = True

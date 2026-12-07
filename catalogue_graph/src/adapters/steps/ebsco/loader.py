@@ -14,7 +14,7 @@ import pyarrow as pa
 import structlog
 from pydantic import BaseModel, ConfigDict
 
-from adapters.extractors.ebsco import helpers
+from adapters.extractors.ebsco.config import ADAPTER_TABLE
 from adapters.extractors.ebsco.marcxml_loader import MarcXmlFileLoader
 from adapters.extractors.ebsco.models.step_events import (
     EbscoAdapterLoaderEvent,
@@ -50,7 +50,7 @@ def build_runtime(
     config_obj: EbscoAdapterLoaderConfig | None = None,
 ) -> LoaderRuntime:
     cfg = config_obj or EbscoAdapterLoaderConfig()
-    table = helpers.build_adapter_table(use_rest_api_table=cfg.use_rest_api_table)
+    table = ADAPTER_TABLE.get_table(cfg.use_rest_api_table, create_if_not_exists=True)
     adapter_store = AdapterStore(table, namespace=cfg.namespace)
     marcxml_loader = MarcXmlFileLoader(
         schema=cfg.table_schema,

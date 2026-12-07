@@ -17,10 +17,9 @@ from adapters.extractors.oai_pmh.axiell.config import AXIELL_ADAPTER_CONFIG
 from adapters.extractors.oai_pmh.runtime import OAIPMHAdapterConfig, OAIPMHRuntimeConfig
 from adapters.utils.iceberg import (
     IcebergTable,
+    IcebergTableBuilder,
     LocalIcebergTableConfig,
     RestApiIcebergTableConfig,
-    get_local_table,
-    get_rest_api_table,
 )
 
 
@@ -99,11 +98,11 @@ class AxiellRuntimeConfig(OAIPMHRuntimeConfig):
         create_if_not_exists: bool = True,
     ) -> IcebergTable:
         """Build the Iceberg table for the Axiell reconciler store."""
-        if use_rest_api_table:
-            return get_rest_api_table(
-                self.reconciler_rest_api_config, create_if_not_exists
-            )
-        return get_local_table(self.reconciler_local_config, create_if_not_exists)
+        builder = IcebergTableBuilder(
+            local=self.reconciler_local_config,
+            rest_api=self.reconciler_rest_api_config,
+        )
+        return builder.get_table(use_rest_api_table, create_if_not_exists)
 
     def build_deletion_facts_table(
         self,
@@ -112,11 +111,11 @@ class AxiellRuntimeConfig(OAIPMHRuntimeConfig):
         create_if_not_exists: bool = True,
     ) -> IcebergTable:
         """Build the Iceberg table for the Axiell deletion facts store."""
-        if use_rest_api_table:
-            return get_rest_api_table(
-                self.deletion_facts_rest_api_config, create_if_not_exists
-            )
-        return get_local_table(self.deletion_facts_local_config, create_if_not_exists)
+        builder = IcebergTableBuilder(
+            local=self.deletion_facts_local_config,
+            rest_api=self.deletion_facts_rest_api_config,
+        )
+        return builder.get_table(use_rest_api_table, create_if_not_exists)
 
 
 # Singleton instances for use by lambda handlers and CLI
