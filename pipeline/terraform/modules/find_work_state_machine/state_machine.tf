@@ -44,7 +44,16 @@ locals {
     # output would let the Map output grow with partition count towards the
     # 256 KB state limit.
     Output = "{% {'partition_count': $count($states.result), 'failed_partition_count': $count($states.result[partition_failed = true]), 'failed_partitions': [$states.result[partition_failed = true]]} %}"
-    Next   = "CheckPartitionFailures"
+    Next   = var.after_partitions_state == null ? "CheckPartitionFailures" : var.after_partitions_state.name
+  }
+
+  # Runs between the Map and the failure check, and hands the Map output on to the check.
+  after_partitions_states = {
+    for after in var.after_partitions_state == null ? [] : [var.after_partitions_state] :
+    after.name => merge(after.state, {
+      Output = "{% $states.input %}"
+      Next   = "CheckPartitionFailures"
+    })
   }
 
   # Fail only after every partition has run, so a replay covers just the failed
@@ -91,6 +100,7 @@ locals {
         }
         ProcessPartitions = local.process_partitions
       },
+      local.after_partitions_states,
       local.failure_check_states
     )
   })
