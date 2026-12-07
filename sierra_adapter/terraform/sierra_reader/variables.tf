@@ -22,3 +22,11 @@ variable "sierra_fields" {
 variable "reader_bucket" {
   type = string
 }
+
+variable "subnet_ids" {
+  type = list(string)
+}
+
+variable "security_group_ids" {
+  type = list(string)
+}
