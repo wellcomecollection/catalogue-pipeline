@@ -7,11 +7,19 @@ import struct
 from datetime import UTC, datetime, timedelta
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 from pyiceberg.io.pyarrow import schema_to_pyarrow
 from pyiceberg.table import Table as IcebergTable
 
+from inferrer.adapters import FEATURE_VECTOR_SIZE
 from inferrer.config import ImageInferenceConfig
 from inferrer.models import InitialImage
+from ingestor.models.augmented.image import (
+    AugmentedImage,
+    AugmentedImageState,
+    InferredData,
+)
+from tests.mocks import MockSmartOpen
 
 VGG16 = "vgg16"
 PALETTE_V1 = "palette-v1"
@@ -63,6 +71,33 @@ def initial_image_doc(canonical_id: str, location_url: str) -> dict:
 
 def make_initial_image(canonical_id: str, location_url: str) -> InitialImage:
     return InitialImage.model_validate(initial_image_doc(canonical_id, location_url))
+
+
+def make_augmented_image(
+    canonical_id: str, inferred_time: datetime = WRITTEN
+) -> AugmentedImage:
+    """An augmented image whose location is `info_json_url`."""
+    image = make_initial_image(canonical_id, info_json_url(canonical_id))
+    state = AugmentedImageState(
+        canonical_id=image.state.canonical_id,
+        source_identifier=image.state.source_identifier,
+        inferred_data=InferredData(
+            features=[0.5] * FEATURE_VECTOR_SIZE,
+            palette_embedding=[0.5, 0.25],
+            average_color_hex="#aabbcc",
+            aspect_ratio=1.5,
+        ),
+        augmented_time="2026-12-01T12:00:00Z",
+        thumbnail_sha256=f"sha-{canonical_id}",
+        inferred_time=inferred_time,
+    )
+    return AugmentedImage(
+        state=state,
+        source=image.source,
+        locations=image.locations,
+        version=image.version,
+        modified_time=image.modified_time,
+    )
 
 
 def inference_config(
@@ -130,3 +165,20 @@ def image_properties_cache_row(
 def append_cache_rows(table: IcebergTable, *rows: dict) -> None:
     schema = schema_to_pyarrow(table.schema())
     table.append(pa.Table.from_pylist(list(rows), schema=schema))
+
+
+def staged_files(s3_prefix: str) -> list[pa.Table]:
+    """The Parquet files written under an S3 prefix, in the order they were written."""
+    files = []
+    for uri, path in MockSmartOpen.file_lookup.items():
+        if uri.startswith(f"{s3_prefix}/"):
+            files.append(pq.read_table(path))
+    return files
+
+
+def staged_rows(s3_prefix: str) -> list[dict]:
+    """The rows of every Parquet file written under an S3 prefix."""
+    rows = []
+    for file in staged_files(s3_prefix):
+        rows.extend(file.to_pylist())
+    return rows

@@ -3,8 +3,12 @@ from unittest.mock import MagicMock
 
 from elasticsearch import Elasticsearch
 
-from inferrer.models import FindWorkEvent
-from inferrer.source import ImagesInitialSource, ImagesInitialThumbnailSource
+from inferrer.models import FindWorkEvent, InferenceManagerEvent
+from inferrer.source import (
+    ImagesInitialDocumentSource,
+    ImagesInitialSource,
+    ImagesInitialThumbnailSource,
+)
 from tests.inferrer.factories import info_json_url, initial_image_doc, thumbnail_url
 from tests.mocks import MockElasticsearchClient
 
@@ -54,6 +58,21 @@ def test_the_thumbnail_source_streams_nothing_from_an_empty_index() -> None:
     source = ImagesInitialThumbnailSource(EVENT, _client())
 
     assert list(source.stream_raw()) == []
+
+
+def test_the_document_source_streams_the_whole_document_of_each_requested_id() -> None:
+    documents = {}
+    for image_id in ("a", "b", "c"):
+        documents[image_id] = initial_image_doc(image_id, info_json_url(image_id))
+        MockElasticsearchClient.index(INDEX, image_id, documents[image_id])
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=["a", "c"]
+    )
+
+    source = ImagesInitialDocumentSource(event, _client())
+
+    streamed = sorted(source.stream_raw(), key=lambda d: d["state"]["canonicalId"])
+    assert streamed == [documents["a"], documents["c"]]
 
 
 def _searched_source_fields(source_class: type[ImagesInitialSource]) -> list[object]:
