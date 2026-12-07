@@ -17,12 +17,18 @@ from inferrer.config import ImageInferenceConfig
 from models.events import BasePipelineEvent
 
 
-def staging_s3_prefix(event: BasePipelineEvent, table_name: str) -> str:
-    """The S3 prefix of a pipeline date's staged rows for one cache table."""
+def staging_key_prefix(event: BasePipelineEvent, table_name: str) -> str:
+    """The key prefix of a pipeline date's staged rows for one cache table."""
     return (
-        f"s3://{config.CATALOGUE_GRAPH_S3_BUCKET}/graph-{event.graph_date}"
-        f"/pipeline-{event.pipeline_date}/{config.INFERRER_S3_PREFIX}/staged/{table_name}"
+        f"graph-{event.graph_date}/pipeline-{event.pipeline_date}"
+        f"/{config.INFERRER_S3_PREFIX}/staged/{table_name}"
     )
+
+
+def staging_s3_prefix(event: BasePipelineEvent, table_name: str) -> str:
+    """The S3 URI of that prefix."""
+    key_prefix = staging_key_prefix(event, table_name)
+    return f"s3://{config.CATALOGUE_GRAPH_S3_BUCKET}/{key_prefix}"
 
 
 def staging_sinks(

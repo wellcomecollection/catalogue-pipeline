@@ -4,8 +4,8 @@
 Runs as a Lambda once every inference task of an execution has finished. It
 appends the rows the tasks staged in S3 to the inference cache tables, in groups
 of files, and deletes each group's files once its rows are committed. Files that
-could not be committed stay in S3 for the next run, and the step fails after
-trying every group.
+could not be committed or deleted stay in S3 for the next run, and the step fails
+after trying every group.
 """
 
 from __future__ import annotations
@@ -17,11 +17,11 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 import pyarrow as pa
-import smart_open
 import structlog
 from pyiceberg.io.pyarrow import schema_to_pyarrow
 from pyiceberg.table import Table as IcebergTable
 
+import config
 from core.sinks import append_rows
 from inferrer.cache.iceberg import (
     FEATURES_SETTINGS,
@@ -29,7 +29,7 @@ from inferrer.cache.iceberg import (
     IMAGE_PROPERTIES_SETTINGS,
     IMAGE_PROPERTIES_TABLE,
 )
-from inferrer.cache.staging import staging_s3_prefix
+from inferrer.cache.staging import staging_key_prefix
 from inferrer.models import CommitCacheEvent
 from inferrer.reporting import CommitCacheReport
 from utils.argparse import add_pipeline_event_args
@@ -38,91 +38,69 @@ from utils.logger import ExecutionContext, get_trace_id, setup_logging
 
 logger = structlog.get_logger(__name__)
 
-# The Parquet size of the staged files appended in one commit. Vectors barely
-# compress, so a group takes about this much memory once read.
+# The Parquet size of the staged files appended in one commit. Feature vectors
+# barely compress, so a group takes about this much memory once read.
 GROUP_MAX_BYTES = 128 * 1024 * 1024
 READ_PARALLELISM = 8
 
 
 class CacheCommitFailedError(Exception):
-    """Raised after every group is tried, when any staged file could not be committed."""
+    """Raised after every group is tried, when any staged file is still in S3."""
 
 
 class StagedRowsCommitter:
-    """Appends the rows staged under an S3 prefix to a cache table, in groups of
+    """Appends the rows staged under a key prefix to a cache table, in groups of
     files, and deletes the files of each group it appended. The counts hold the
     outcome of every group committed so far."""
 
-    def __init__(self, table: IcebergTable, s3_prefix: str) -> None:
+    def __init__(self, table: IcebergTable, bucket: str, key_prefix: str) -> None:
         self.table = table
         self.table_name = table.name()[-1]
         self.schema = schema_to_pyarrow(table.schema())
 
-        prefix = smart_open.parse_uri(f"{s3_prefix.rstrip('/')}/")
-        self.bucket: str = prefix.bucket_id
-        self.key_prefix: str = prefix.key_id
+        self.bucket = bucket
+        self.key_prefix = key_prefix
 
         self.committed_row_count = 0
         self.committed_file_count = 0
-        # Staged files left in S3 because they could not be read or appended.
+        # Staged files left in S3 because they could not be read, appended or deleted.
         self.failed_file_count = 0
 
     def commit(self) -> None:
         """Commit all staged files."""
-        s3_objects = list_s3_objects(self.bucket, self.key_prefix)
-        for keys in self._groups(s3_objects):
-            self._commit_group(keys)
+        staged_files = list_s3_objects(self.bucket, f"{self.key_prefix}/")
+        for group in self._groups(staged_files):
+            files = self._read(group)
+            if files:
+                self._append(files)
 
         logger.info(
             "Committed staged rows",
             table_name=self.table_name,
-            staged_file_count=len(s3_objects),
+            staged_file_count=len(staged_files),
             committed_row_count=self.committed_row_count,
             committed_file_count=self.committed_file_count,
             failed_file_count=self.failed_file_count,
         )
 
     @staticmethod
-    def _groups(s3_objects: list[dict]) -> Iterator[list[str]]:
+    def _groups(staged_files: list[dict]) -> Iterator[list[str]]:
         """The keys of the staged files, in groups of at most GROUP_MAX_BYTES.
         A larger file is a group of its own."""
         group: list[str] = []
         group_bytes = 0
-        for s3_object in s3_objects:
-            if group and group_bytes + s3_object["Size"] > GROUP_MAX_BYTES:
+        for staged_file in staged_files:
+            if group and group_bytes + staged_file["Size"] > GROUP_MAX_BYTES:
                 yield group
                 group = []
                 group_bytes = 0
-            group.append(s3_object["Key"])
-            group_bytes += s3_object["Size"]
+            group.append(staged_file["Key"])
+            group_bytes += staged_file["Size"]
         if group:
             yield group
 
-    def _commit_group(self, keys: list[str]) -> None:
-        files = self._read_group(keys)
-        if not files:
-            return
-
-        try:
-            rows = pa.concat_tables(files.values())
-            append_rows(self.table, rows)
-            # If the delete fails, the next run appends the rows again. Readers
-            # take the latest row of each image.
-            delete_s3_keys(self.bucket, list(files))
-        except Exception:
-            logger.exception(
-                "Staged files could not be committed",
-                table_name=self.table_name,
-                file_count=len(files),
-            )
-            self.failed_file_count += len(files)
-            return
-
-        self.committed_row_count += rows.num_rows
-        self.committed_file_count += len(files)
-
-    def _read_group(self, keys: list[str]) -> dict[str, pa.Table]:
-        """The rows of each file of a group that can be committed, by key."""
+    def _read(self, keys: list[str]) -> dict[str, pa.Table]:
+        """The rows of each of these staged files that can be appended, by key."""
         with ThreadPoolExecutor(max_workers=READ_PARALLELISM) as pool:
             futures = [pool.submit(self._read_file, key) for key in keys]
 
@@ -152,6 +130,35 @@ class StagedRowsCommitter:
             return None
         return rows.cast(self.schema)
 
+    def _append(self, files: dict[str, pa.Table]) -> None:
+        """Append the rows of these staged files in one commit and delete the files."""
+        try:
+            rows = pa.concat_tables(files.values())
+            append_rows(self.table, rows)
+        except Exception:
+            logger.exception(
+                "Staged files could not be committed",
+                table_name=self.table_name,
+                file_count=len(files),
+            )
+            self.failed_file_count += len(files)
+            return
+
+        self.committed_row_count += rows.num_rows
+        self.committed_file_count += len(files)
+
+        try:
+            delete_s3_keys(self.bucket, list(files))
+        except Exception:
+            # The next run appends the rows again. Readers take the latest row
+            # of each image.
+            logger.exception(
+                "Committed staged files could not be deleted",
+                table_name=self.table_name,
+                file_count=len(files),
+            )
+            self.failed_file_count += len(files)
+
 
 def handler(
     event: CommitCacheEvent,
@@ -163,13 +170,15 @@ def handler(
     committers = [
         StagedRowsCommitter(
             FEATURES_TABLE.get_table(use_rest_api_table, create_if_not_exists=True),
-            staging_s3_prefix(event, FEATURES_SETTINGS["table_name"]),
+            config.CATALOGUE_GRAPH_S3_BUCKET,
+            staging_key_prefix(event, FEATURES_SETTINGS["table_name"]),
         ),
         StagedRowsCommitter(
             IMAGE_PROPERTIES_TABLE.get_table(
                 use_rest_api_table, create_if_not_exists=True
             ),
-            staging_s3_prefix(event, IMAGE_PROPERTIES_SETTINGS["table_name"]),
+            config.CATALOGUE_GRAPH_S3_BUCKET,
+            staging_key_prefix(event, IMAGE_PROPERTIES_SETTINGS["table_name"]),
         ),
     ]
     for committer in committers:
@@ -185,8 +194,8 @@ def handler(
 
     if report.failed_file_count:
         raise CacheCommitFailedError(
-            f"{report.failed_file_count} staged files could not be committed "
-            "to the inference cache. They are still in S3."
+            f"{report.failed_file_count} staged files could not be committed to the "
+            "inference cache, or deleted once committed. They are still in S3."
         )
 
     return report

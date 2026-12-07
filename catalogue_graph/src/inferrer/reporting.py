@@ -83,7 +83,7 @@ class CommitCacheReport(PipelineReport):
     pipeline_date: str
     committed_row_count: int
     committed_file_count: int
-    # Staged files left in S3 because they could not be read or appended.
+    # Staged files left in S3 because they could not be read, appended or deleted.
     failed_file_count: int
 
     publish_to_s3: bool = Field(default=False, exclude=True)
