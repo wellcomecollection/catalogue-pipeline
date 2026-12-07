@@ -73,3 +73,41 @@ class FindWorkCacheReport(PipelineReport):
             PipelineMetric(name="cache_hit_count", value=self.cache_hit_count),
             PipelineMetric(name="cache_miss_count", value=self.cache_miss_count),
         ]
+
+
+class CopyFromCacheReport(PipelineReport):
+    """The outcome of a copy task, with its CloudWatch metrics."""
+
+    label: ClassVar[str] = "inference_cache_copy"
+
+    pipeline_date: str
+    # Every image the task read: the sum of the three counts below.
+    processed_count: int
+    copied_count: int
+    # Images whose thumbnail URL is no longer the one their cached rows were inferred from.
+    changed_thumbnail_count: int
+    failure_count: int
+
+    publish_to_s3: bool = Field(default=False, exclude=True)
+
+    @property
+    def publish_to_cloudwatch(self) -> bool:
+        return self.pipeline_date != "dev"
+
+    @property
+    def metric_namespace(self) -> str:
+        return "catalogue_graph_pipeline"
+
+    @property
+    def metric_dimensions(self) -> dict:
+        return {"pipeline_date": self.pipeline_date}
+
+    @property
+    def metrics(self) -> list[PipelineMetric]:
+        return [
+            PipelineMetric(name="copied_count", value=self.copied_count),
+            PipelineMetric(
+                name="changed_thumbnail_count", value=self.changed_thumbnail_count
+            ),
+            PipelineMetric(name="failure_count", value=self.failure_count),
+        ]

@@ -33,6 +33,8 @@ class CacheSnapshotIds(BaseModel):
 
 
 class CopyFromCacheEvent(BasePipelineEvent):
+    """A partition of cached image ids for one copy task to augment from the cache."""
+
     cache_snapshot_ids: CacheSnapshotIds
 
 
