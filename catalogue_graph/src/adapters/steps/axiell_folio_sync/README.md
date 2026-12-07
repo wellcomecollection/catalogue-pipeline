@@ -174,6 +174,16 @@ shared `PipelineReport` machinery (`utils/reporting.py`), following the consolid
 introduced for the transformers and ID minter in
 [#3468](https://github.com/wellcomecollection/catalogue-pipeline/pull/3468).
 
+The report also records the FOLIO account the run used (`folio_account`), and each successful and deletion entry
+records the FOLIO id of every instance, holdings and item it actioned. That is enough to produce the FOLIO activity
+log, one line per write with its time, FOLIO instance (prod, test or dev), account, action and record id, without
+going back to FOLIO:
+
+```bash
+AWS_PROFILE=platform-developer uv run python scripts/axiell_folio_activity_log.py \
+  s3://wellcomecollection-axiell-folio-sync-manifests/manifests/<source>/<job_id>.json --out activity.csv
+```
+
 ## Running locally
 
 ```bash

@@ -218,6 +218,9 @@ def _record_cascade(
                 holdings_action=result.holdings.action,
                 item_action=result.item.action,
                 timestamp=utc_now_iso(),
+                instance_id=result.instance.id,
+                holdings_id=result.holdings.id,
+                item_id=result.item.id,
             )
         )
 
@@ -255,6 +258,7 @@ def run_sync(
     *,
     dry_run: bool,
     folio_target: FolioTarget = "prod",
+    folio_account: str | None = None,
     manifest_bucket: str | None = None,
     deletions: list[SupersededGuid] | None = None,
     tombstones: list[TombstonedGuid] | None = None,
@@ -281,6 +285,9 @@ def run_sync(
     ``axiell_adapter_read.tombstoned_guids``). They are actioned in the same
     second pass. ``hard_delete`` selects irreversible DELETE for that pass; the
     default is reversible soft-suppression.
+
+    ``folio_account`` is the FOLIO user the run authenticates as. It goes in the
+    report so its activity log names who made each write.
     """
     logger.info(
         "axiell_folio_sync start",
@@ -505,6 +512,9 @@ def run_sync(
                     holdings_action=result.holdings.action,
                     item_action=result.item.action,
                     timestamp=utc_now_iso(),
+                    instance_id=result.instance.id,
+                    holdings_id=result.holdings.id,
+                    item_id=result.item.id,
                     stray_location_notes=result.stray_location_notes,
                     withheld=mapped.meta.withheld,
                 )
@@ -546,6 +556,7 @@ def run_sync(
         changeset_ids=event.changeset_ids,
         dry_run=dry_run,
         folio_target=folio_target,
+        folio_account=folio_account,
         counts=counts,
         successful=successful,
         errors=errors_list,

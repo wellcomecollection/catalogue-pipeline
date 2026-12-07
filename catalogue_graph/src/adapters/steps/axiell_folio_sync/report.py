@@ -17,6 +17,9 @@ from typing import ClassVar
 from pydantic import Field
 
 from adapters.steps.axiell_folio_sync.models import (
+    WRITE_ACTIONS,
+    ActivityLogEntry,
+    FolioRecordType,
     FolioTarget,
     SyncDeletionEntry,
     SyncErrorEntry,
@@ -26,6 +29,13 @@ from adapters.steps.axiell_folio_sync.models import (
 from utils.reporting import PipelineMetric, PipelineReport
 
 PIPELINE_STEP = "axiell_folio_sync"
+
+# The order each kind of entry writes its records in: an upsert creates parents
+# first, and a suppress or delete cascade works from the child up.
+_UPSERT_ORDER: tuple[FolioRecordType, ...] = ("instance", "holdings", "item")
+_CASCADE_ORDER: tuple[FolioRecordType, ...] = ("item", "holdings", "instance")
+
+type _RecordEntry = SyncSuccessEntry | SyncDeletionEntry
 
 
 class AxiellFolioSyncReport(PipelineReport):
@@ -39,6 +49,9 @@ class AxiellFolioSyncReport(PipelineReport):
     dry_run: bool
     # Ties a stored manifest to the FOLIO instance it describes.
     folio_target: FolioTarget
+    # The FOLIO user the run authenticated as, which every write in the run is
+    # made by. Null in reports written before it was recorded.
+    folio_account: str | None = None
     counts: dict[str, int]
     successful: list[SyncSuccessEntry] = Field(default_factory=list)
     errors: list[SyncErrorEntry] = Field(default_factory=list)
@@ -112,6 +125,43 @@ class AxiellFolioSyncReport(PipelineReport):
             ),
             PipelineMetric(name="records_processed", value=self.counts.get("total", 0)),
         ]
+
+    def activity_log(self) -> list[ActivityLogEntry]:
+        """One line per FOLIO record the run wrote.
+
+        Upserted records come first, then suppressed and deleted ones, each in
+        the order its records were written. Each line carries its record's
+        timestamp, so sorting on it gives the run's order across the two. A
+        cascade that errored partway still lists the records it actioned.
+        Lookups that changed nothing ("skip", "already_suppressed") are left out.
+        """
+        entries: list[tuple[_RecordEntry, str, tuple[FolioRecordType, ...]]] = [
+            (entry, entry.source_id, _UPSERT_ORDER) for entry in self.successful
+        ]
+        entries += [
+            (entry, entry.record_id, _CASCADE_ORDER) for entry in self.deletions
+        ]
+        log = []
+        for entry, source_id, order in entries:
+            for record_type in order:
+                action = getattr(entry, f"{record_type}_action")
+                folio_id = getattr(entry, f"{record_type}_id")
+                if action not in WRITE_ACTIONS or folio_id is None:
+                    continue
+                log.append(
+                    ActivityLogEntry(
+                        timestamp=entry.timestamp,
+                        folio_target=self.folio_target,
+                        account=self.folio_account,
+                        action=action,
+                        record_type=record_type,
+                        folio_id=folio_id,
+                        source_id=source_id,
+                        changeset_id=entry.changeset_id,
+                        dry_run=self.dry_run,
+                    )
+                )
+        return log
 
     @property
     def s3_uri(self) -> str:

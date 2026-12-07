@@ -25,6 +25,11 @@ class SyncSuccessEntry(BaseModel):
     holdings_action: str | None
     item_action: str | None
     timestamp: str
+    # The FOLIO record each action applied to. Null where no record was
+    # actioned. Optional so reports written before they were recorded still load.
+    instance_id: str | None = None
+    holdings_id: str | None = None
+    item_id: str | None = None
     # Administrative notes on the item that mention Axiell but no longer carry
     # our label, so a duplicate was left behind. Empty for almost every record;
     # non-empty means someone should reconcile that item by hand.
@@ -62,6 +67,37 @@ class SyncDeletionEntry(BaseModel):
     holdings_action: str | None
     item_action: str | None
     timestamp: str
+    # As on SyncSuccessEntry.
+    instance_id: str | None = None
+    holdings_id: str | None = None
+    item_id: str | None = None
+
+
+FolioRecordType = Literal["instance", "holdings", "item"]
+
+# Entity actions that write to FOLIO. "skip" and "already_suppressed" are
+# lookups that changed nothing, so they are not activity.
+WRITE_ACTIONS = frozenset({"create", "update", "suppress", "delete"})
+
+
+class ActivityLogEntry(BaseModel):
+    """One write to one FOLIO record, as a line of the activity log."""
+
+    timestamp: str
+    # The FOLIO instance written to.
+    folio_target: FolioTarget
+    # The FOLIO user the run authenticated as. Null for reports written before
+    # it was recorded.
+    account: str | None
+    # The Axiell record the write came from.
+    source_id: str
+    record_type: FolioRecordType
+    action: str
+    folio_id: str
+    changeset_id: str
+    # A dry run plans the write without making it, so its log is what the run
+    # would have done.
+    dry_run: bool
 
 
 class AxiellFolioSyncEvent(BaseModel):
