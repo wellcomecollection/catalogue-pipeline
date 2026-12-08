@@ -102,7 +102,7 @@ class IcebergSink(Sink):
     def _append(self, documents: list[Document]) -> None:
         schema = schema_to_pyarrow(self.table.schema())
         rows = _rows(documents, self.to_row, schema)
-        _commit(self.table, rows)
+        append_rows(self.table, rows)
         logger.info("Appended to Iceberg", rows=rows.num_rows)
 
 
@@ -158,7 +158,7 @@ def _on_commit_backoff(backoff_details: Any) -> None:
     max_value=COMMIT_BACKOFF_MAX_INTERVAL,
     on_backoff=_on_commit_backoff,
 )
-def _commit(table: IcebergTable, rows: pa.Table) -> None:
-    """Commit against the table's current snapshot, retrying after a refresh."""
+def append_rows(table: IcebergTable, rows: pa.Table) -> None:
+    """Append in one commit against the table's current snapshot, retrying after a refresh."""
     table.refresh()
     table.append(rows)

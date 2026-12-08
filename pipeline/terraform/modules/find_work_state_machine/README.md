@@ -33,6 +33,13 @@ payload stays under the Step Functions 256 KB state limit. The long-running
 processing happens in the caller-injected worker state (an ECS task for the
 image inferrer, a Lambda for the id-minter), one bounded partition at a time.
 
+`after_partitions_state` is optional. It adds a state between the Map and the
+failure check, which runs once every partition has finished, whether or not any
+failed. The image inferrer uses it to commit the rows its tasks staged for the
+inference cache. The Map output passes through the state unchanged, so the
+failure check works as it does without it. If the state itself fails, the
+execution fails.
+
 `max_concurrency` is the work-in-progress ceiling. Pin it to the worker's real
 capacity rather than picking a number here: the inferrer pins it to the ASG's
 `max_instances`, and the id-minter to its RDS connection budget. An INLINE Map
