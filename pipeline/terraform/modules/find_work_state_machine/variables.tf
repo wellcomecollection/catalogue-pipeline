@@ -61,10 +61,19 @@ variable "worker_state" {
   description = "ASL Task state that processes one partition ref, passed without Catch or End (the module appends both)."
 }
 
+variable "after_partitions_state" {
+  type = object({
+    name  = string
+    state = any
+  })
+  default     = null
+  description = "Optional ASL Task state that runs once every partition has finished, whether or not any failed, passed without Output or Next (the module sets both). If it fails, the execution fails."
+}
+
 variable "worker_lambda_arns" {
   type        = list(string)
   default     = []
-  description = "Lambda ARNs the state machine invokes as workers (empty for ECS-based workers)."
+  description = "Lambda ARNs the state machine invokes, as workers or as the state after the partitions (empty for ECS-based workers)."
 }
 
 variable "state_machine_policies" {

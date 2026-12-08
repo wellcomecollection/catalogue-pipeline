@@ -38,6 +38,10 @@ class CopyFromCacheEvent(BasePipelineEvent):
     cache_snapshot_ids: CacheSnapshotIds
 
 
+class CommitCacheEvent(BasePipelineEvent):
+    """The pipeline date whose staged rows a commit step appends to the cache."""
+
+
 class FindWorkEvent(BaseFindWorkEvent):
     """The images for a find-work run to partition: a time window, ids or all of them."""
 

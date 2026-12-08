@@ -165,7 +165,8 @@ variable "image_inference" {
     - `model_identity`, `palette_encoder_version`: the feature model and the palette encoder the
       date uses.
     - `use_cache`: find work splits the images by the inference cache, reading the rows of those
-      versions, and the inference manager stages its new rows for the cache in S3.
+      versions, the inference manager stages its new rows for the cache in S3, and a commit step
+      appends them to the cache tables.
   EOT
 
   validation {

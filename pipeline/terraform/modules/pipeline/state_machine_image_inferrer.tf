@@ -136,6 +136,34 @@ module "image_inferrer" {
     }
   }
 
+  # With the cache in use, the rows the tasks staged are appended to the cache
+  # tables once every partition has finished.
+  after_partitions_state = var.image_inference.use_cache ? {
+    name = "CommitToCache"
+    state = {
+      Type     = "Task"
+      Resource = "arn:aws:states:::lambda:invoke"
+      Arguments = {
+        FunctionName = module.inference_cache_commit_lambda[0].lambda_arn
+      }
+      Retry = [
+        {
+          ErrorEquals = [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+          ]
+          IntervalSeconds = 2
+          MaxAttempts     = 3
+          BackoffRate     = 2.0
+        }
+      ]
+    }
+  } : null
+
+  worker_lambda_arns = module.inference_cache_commit_lambda[*].lambda_arn
+
   state_machine_policies = {
     "inference_manager_ecs_task_invoke_policy" = module.inference_manager_ecs_task.invoke_policy_document
   }

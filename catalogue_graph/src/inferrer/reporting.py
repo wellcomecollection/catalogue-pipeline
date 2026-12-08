@@ -75,6 +75,39 @@ class FindWorkCacheReport(PipelineReport):
         ]
 
 
+class CommitCacheReport(PipelineReport):
+    """The outcome of a commit step, with its CloudWatch metrics."""
+
+    label: ClassVar[str] = "inference_cache_commit"
+
+    pipeline_date: str
+    committed_row_count: int
+    committed_file_count: int
+    # Staged files left in S3 because they could not be read, appended or deleted.
+    failed_file_count: int
+
+    publish_to_s3: bool = Field(default=False, exclude=True)
+
+    @property
+    def publish_to_cloudwatch(self) -> bool:
+        return self.pipeline_date != "dev"
+
+    @property
+    def metric_namespace(self) -> str:
+        return "catalogue_graph_pipeline"
+
+    @property
+    def metric_dimensions(self) -> dict:
+        return {"pipeline_date": self.pipeline_date}
+
+    @property
+    def metrics(self) -> list[PipelineMetric]:
+        return [
+            PipelineMetric(name="committed_row_count", value=self.committed_row_count),
+            PipelineMetric(name="failed_file_count", value=self.failed_file_count),
+        ]
+
+
 class CopyFromCacheReport(PipelineReport):
     """The outcome of a copy task, with its CloudWatch metrics."""
 

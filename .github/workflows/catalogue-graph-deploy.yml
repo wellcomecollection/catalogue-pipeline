@@ -162,6 +162,7 @@ jobs:
           - graph-ingestor-relabelled-works
           # Work-discovery lambdas for the scheduled state machines.
           - image-inference-find-work
+          - image-inference-cache-commit
           - id-minter-find-work
           - transformer-find-work
 
