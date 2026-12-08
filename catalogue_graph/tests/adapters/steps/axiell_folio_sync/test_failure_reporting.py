@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -27,6 +28,7 @@ from adapters.steps.axiell_folio_sync.models import (
 )
 from adapters.steps.axiell_folio_sync.report import AxiellFolioSyncReport
 from adapters.steps.axiell_folio_sync.run_axiell_folio_sync import run_sync
+from adapters.utils.axiell_changeset_reader import SupersededGuid
 from clients.folio_client import FolioHttpError
 from tests.adapters.steps.axiell_folio_sync.test_axiell_folio_sync import (
     SELECTED,
@@ -163,6 +165,78 @@ def test_folio_refusal_records_a_readable_reason(
         "FOLIO refused to create the item (422): Barcode must be unique"
     )
     assert entry.object_number == "MS.8204"
+
+
+# The GUID the record moved away from, not the one its row now carries.
+SUPERSEDED_GUID = "00000000-0000-4000-8000-000000000099"
+
+
+class _FailingSuppressInventory:
+    """Every record for a GUID exists, and FOLIO refuses to update any of them."""
+
+    def get(self, path: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        list_key = {
+            "/inventory/items": "items",
+            "/holdings-storage/holdings": "holdingsRecords",
+            "/inventory/instances": "instances",
+        }.get(path)
+        return {list_key: [{"id": f"{path}#id"}]} if list_key else {}
+
+    def post(self, path: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        raise AssertionError("suppression must not POST")
+
+    def put(self, path: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        raise FolioHttpError("PUT", path, 422, {"errors": [{"message": "Refused"}]})
+
+    def delete(self, path: str) -> dict[str, Any]:
+        raise AssertionError("suppression must not hard-delete")
+
+
+def _superseded_failure(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]
+) -> SyncErrorEntry:
+    captured = _captured_report(monkeypatch)
+
+    run_sync(
+        AxiellFolioSyncEvent(job_id="job-1", changeset_ids=["cs1"]),
+        rows,
+        FakeRefCache(),  # type: ignore[arg-type]
+        _FailingSuppressInventory(),
+        dry_run=False,
+        manifest_bucket="bucket-1",
+        deletions=[
+            SupersededGuid(
+                fact_id="collect:1/old-guid/cs1",
+                record_id="collect:1",
+                guid=SUPERSEDED_GUID,
+                changeset_id="cs1",
+                last_modified=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        ],
+    )
+
+    # The error for the superseded GUID; the row itself may fail separately.
+    [entry] = [e for e in captured["report"].errors if e.source_id == SUPERSEDED_GUID]
+    return cast(SyncErrorEntry, entry)
+
+
+def test_failed_superseded_deletion_names_the_record_from_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The record moved to a new GUID in this changeset, so its row was read too.
+    entry = _superseded_failure(monkeypatch, [_row("collect:1", NO_NORMAL_LOCATION)])
+
+    assert entry.record_id == "collect:1"
+    assert entry.object_number == "MS.8204"
+
+
+def test_failed_superseded_deletion_without_its_row_has_no_object_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = _superseded_failure(monkeypatch, [])
+
+    assert entry.record_id == "collect:1"
+    assert entry.object_number is None
 
 
 def test_run_sync_hands_the_report_to_the_notifier(

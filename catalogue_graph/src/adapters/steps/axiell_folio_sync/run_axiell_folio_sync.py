@@ -146,6 +146,7 @@ def _run_reconcile_deletions(
     *,
     dry_run: bool,
     hard_delete: bool,
+    content_by_record_id: dict[str, str | None] | None = None,
 ) -> tuple[list[SyncDeletionEntry], int]:
     """Action each target GUID's FOLIO records (item → holdings → instance).
 
@@ -156,6 +157,10 @@ def _run_reconcile_deletions(
     Returns the manifest entries for every GUID that actioned at least one entity
     (including partial cascades that then errored), and the count of GUIDs that
     errored.
+
+    ``content_by_record_id`` holds the content of the rows the run read. A
+    superseded GUID's record is normally among them, under its new GUID, so a
+    failed cascade can still name the record by its object number.
     """
     action_by_guid = delete_by_guid if hard_delete else suppress_by_guid
     stage = "delete" if hard_delete else "suppress"
@@ -171,6 +176,7 @@ def _run_reconcile_deletions(
             result,
             record_id=target.record_id,
             object_number=getattr(target, "object_number", None),
+            content=(content_by_record_id or {}).get(target.record_id),
             changeset_id=target.changeset_id,
             reason=reason,
             stage=stage,
@@ -615,6 +621,7 @@ def run_sync(
         errors_list,
         dry_run=dry_run,
         hard_delete=hard_delete,
+        content_by_record_id={cast(str, row["id"]): row.get("content") for row in rows},
     )
     # Fold both passes into the totals symmetrically: previously only deletion
     # *errors* counted, so total_records (= successful + errors) silently dropped
