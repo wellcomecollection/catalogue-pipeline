@@ -26,12 +26,13 @@ flowchart TB
         direction LR
         id_minter <--> id_database
         id_minter --> works_identified
+        id_minter --> works_identified_table
     end
 
-    subgraph MatcherMerger
+    works_identified_table[(works_identified table)]
+    subgraph BatchMerger["Batch merger"]
         direction TB
-        matcher <--> matchergraph[(matcher graph)]
-        matcher --> merger
+        match --> merge
     end
 
     works_denormalised[(works_denormalised)]
@@ -54,9 +55,9 @@ flowchart TB
 
     Adapter --> Transformer
     Transformer --> ID_Minter
-    ID_Minter --> MatcherMerger
-    merger --> works_denormalised
-    merger --> images_initial
+    works_identified_table --> BatchMerger
+    merge --> works_denormalised
+    merge --> images_initial
     images_initial --> InferenceManager
     works_denormalised --> GraphAndIngest
     images_augmented --> GraphAndIngest
