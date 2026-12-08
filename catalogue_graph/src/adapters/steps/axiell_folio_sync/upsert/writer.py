@@ -13,6 +13,7 @@ import structlog
 
 from ..folio import FolioInventoryOps, RefCache
 from ..mapping import MappedPayloads
+from ..models import RolledBackRecord
 from ..results import EntityResult, UpsertError, UpsertResult
 from .entities import (
     _best_effort_delete,
@@ -114,19 +115,26 @@ def upsert_from_payloads(
 
     except Exception as exc:
         if not dry_run:
-            if created_holdings_id:
-                _best_effort_delete(
-                    folio,
-                    path=f"/holdings-storage/holdings/{created_holdings_id}",
-                    source_id=source_id,
-                    entity="holdings",
+            # Child first, as FOLIO refuses to delete a parent still referenced.
+            # Each delete that succeeds is reported, so the activity log shows
+            # the record was created and removed again.
+            if created_holdings_id and _best_effort_delete(
+                folio,
+                path=f"/holdings-storage/holdings/{created_holdings_id}",
+                source_id=source_id,
+                entity="holdings",
+            ):
+                result.rolled_back.append(
+                    RolledBackRecord(record_type="holdings", id=created_holdings_id)
                 )
-            if created_instance_id:
-                _best_effort_delete(
-                    folio,
-                    path=f"/inventory/instances/{created_instance_id}",
-                    source_id=source_id,
-                    entity="instance",
+            if created_instance_id and _best_effort_delete(
+                folio,
+                path=f"/inventory/instances/{created_instance_id}",
+                source_id=source_id,
+                entity="instance",
+            ):
+                result.rolled_back.append(
+                    RolledBackRecord(record_type="instance", id=created_instance_id)
                 )
 
         result.errors.append(UpsertError(type="api", detail=str(exc)))

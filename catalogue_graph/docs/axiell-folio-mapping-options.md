@@ -74,10 +74,52 @@ so a second run finds the same records rather than duplicating them. This is the
 check wellcomecollection/platform#6849 asked for before `dry_run_default` was
 switched to `false`.
 
+## The UAT full load
+
+Every record in the Axiell UAT adapter table was synced to the FOLIO test
+environment between 2026-12-01 and 2026-12-02, in 140 batches of 1,500 records
+by `scripts/sync_axiell_uat_in_batches.py`, which runs each batch through the
+sync's own `run_sync`. It matched an offline forecast of the same table exactly.
+
+| | Records | of selectable |
+| --- | ---: | --- |
+| synced (instance, holdings and item) | 164,271 | 91.1% |
+| fails: `984$b` matches no location rule | 11,321 | 6.3% |
+| fails: no `984$b` (normal location) at all | 4,760 | 2.6% |
+| **total failures** | **16,081** | **8.9%** |
+| skipped: not item-level | 21,400 | |
+| skipped: item-level, no harvest flag | 7,561 | |
+| **total** | **209,313** | |
+
+Of the 164,271 synced, 38 were written hidden from discovery (publish to web not
+ticked, or marked for deletion). Every failure is a location; nothing failed on
+FOLIO, on another field, or on the network.
+
+UAT fails more than twice as often as the live scan above (8.9% against 4.0%),
+in the same way: the leading part of `984$b` is a box or barcode, or the
+born-digital storage service, rather than a site code.
+
+| Leading part of `984$b` | Records | Example |
+| --- | ---: | --- |
+| box and barcode | 4,570 | `Box 166: B000003349146` |
+| box with an `A` number | 2,964 | `Box A0833` |
+| the born-digital storage service | 2,396 | `wellcomecollection-storage/born-digital` |
+| box and shelf (`Box S`) | 545 | `Box S71.10L` |
+| box number only | 370 | `Box 155` |
+| bare number | 262 | `7` |
+| `Box O` | 156 | |
+| other shelfmarks | 58 | `MIS`, `RTO` |
+| no `984$b` | 4,760 | |
+
+The full list, one row per failed record with its reference, title and raw
+`984$b`, was kept with the run rather than in the repository
+(`uat-full-sync-failures-2026-12-02.csv`).
+
 ## Provenance
 
 | | Source | Date |
 | --- | --- | --- |
+| UAT full load | Live sync of `axiell_uat_adapter_table` (209,313 rows, loaded from a full UAT snapshot of 2026-11-30) to `api-wellcome-test.folio.ebsco.com`, job `uat-full`, 140 batch reports under `manifests/axiell_uat/uat-full-b0000.json` to `-b0139.json`. Forecast beforehand by mapping the same rows with `select_and_build` against the test tenant's reference data | 2026-12-02 |
 | Readiness table and section 1 | Full read-only scan of `axiell_adapter_table`: 209,374 rows, 103 deleted, 188,083 item-level, 0 parse errors, 179,129 passing both selection gates. Each record mapped with `select_and_build` against the test tenant's reference data, loaded with GETs only | 2026-11-23 |
 | Test tenant reference data | Read-only GETs against `api-wellcome-test.folio.ebsco.com`, tenant `fs00001190`: the three `AxC *` locations, `Synched by Axiell`, both Axiell item note types and the `CLOSED` and `DONOR PERMISSION` statistical codes all present | 2026-11-23 |
 | One-record live run | `collect:110098305` created on the test tenant, then a dry run planned updates | 2026-11-20 |
