@@ -60,6 +60,7 @@ class LabelDerivedIdentifiersTest extends AnyFunSpec with Matchers {
       valueOf("測試名字.\u00a0") shouldBe valueOf("測試名字")
       valueOf("測試名字\u2028") shouldBe valueOf("測試名字")
       valueOf("\u200f測試名字") shouldBe valueOf("測試名字")
+      valueOf("測試名字.\u200f") shouldBe valueOf("測試名字")
     }
 
     it("hashes a lone surrogate") {

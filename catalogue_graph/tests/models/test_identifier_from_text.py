@@ -77,8 +77,8 @@ def test_identifier_from_text_keeps_non_ascii_labels_distinct() -> None:
 
 
 def test_identifier_from_text_hash_ignores_unicode_composition() -> None:
-    composed = "أسماء"
-    decomposed = "أسماء"
+    composed = "\u0623\u0633\u0645\u0627\u0621"
+    decomposed = "\u0627\u0654\u0633\u0645\u0627\u0621"
     assert composed != decomposed
     assert (
         Identifiable.identifier_from_text(composed, "Person").source_identifier.value
@@ -91,7 +91,13 @@ def test_identifier_from_text_hash_ignores_unicode_composition() -> None:
 def test_identifier_from_text_hash_ignores_unicode_whitespace() -> None:
     # Java and Python treat these separators differently unless they are normalised.
     expected = Identifiable.identifier_from_text("測試名字", "Person")
-    for label in ["測試名字. ", "測試名字 ", "‏測試名字"]:
+    labels = [
+        "測試名字.\u00a0",
+        "測試名字\u2028",
+        "\u200f測試名字",
+        "測試名字.\u200f",
+    ]
+    for label in labels:
         ident = Identifiable.identifier_from_text(label, ontology_type="Person")
         assert ident.source_identifier.value == expected.source_identifier.value
 
