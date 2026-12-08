@@ -50,6 +50,12 @@ module "sync_lambda" {
       var.folio_dev_target_enabled ? {
         OKAPI_DEV_SECRET_PARAM = aws_ssm_parameter.okapi_credentials_dev[0].name
       } : {},
+      var.failure_notification_topic_arn != null ? {
+        FAILURE_NOTIFICATION_TOPIC_ARN = var.failure_notification_topic_arn
+      } : {},
+      var.failure_notification_slack_group_id != null ? {
+        FAILURE_NOTIFICATION_SLACK_GROUP_ID = var.failure_notification_slack_group_id
+      } : {},
     )
   }
 }

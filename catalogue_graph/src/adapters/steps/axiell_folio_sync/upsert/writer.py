@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import structlog
 
+from ..failures import reason_for_exception
 from ..folio import FolioInventoryOps, RefCache
 from ..mapping import MappedPayloads
 from ..models import RolledBackRecord
@@ -137,7 +138,9 @@ def upsert_from_payloads(
                     RolledBackRecord(record_type="instance", id=created_instance_id)
                 )
 
-        result.errors.append(UpsertError(type="api", detail=str(exc)))
+        result.errors.append(
+            UpsertError(type="api", detail=str(exc), reason=reason_for_exception(exc))
+        )
         logger.error("api_error", source_id=source_id, error=str(exc), exc_info=True)
 
     return result

@@ -18,6 +18,46 @@ from typing import Any, cast
 from .client import FolioClient
 
 
+def _folio_messages(data: Any) -> list[str]:
+    """The human-readable messages in a FOLIO error response.
+
+    FOLIO answers a rejected write with ``{"errors": [{"message": ...}]}``
+    (validation), ``{"message": ...}``, or plain text, depending on the module.
+    """
+    if isinstance(data, dict):
+        errors = data.get("errors")
+        if isinstance(errors, list):
+            messages = [
+                str(error.get("message")).strip()
+                for error in errors
+                if isinstance(error, dict) and error.get("message")
+            ]
+            if messages:
+                return messages
+        if data.get("message"):
+            return [str(data["message"]).strip()]
+        return []
+    if isinstance(data, str) and data.strip():
+        return [data.strip()]
+    return []
+
+
+class FolioHttpError(RuntimeError):
+    """A FOLIO request answered with an error status.
+
+    The message is the same one-line summary the client always raised. The
+    attributes keep what a reader needs to explain the failure: the request,
+    the status and FOLIO's own messages, which the summary truncates.
+    """
+
+    def __init__(self, method: str, path: str, status: int, data: Any) -> None:
+        self.method = method
+        self.path = path
+        self.status = status
+        self.messages = _folio_messages(data)
+        super().__init__(f"{method} {path} failed: {status} {str(data)[:200]}")
+
+
 class FolioInventoryClient:
     """Inventory-scoped wrapper around :class:`FolioClient`.
 
@@ -41,13 +81,13 @@ class FolioInventoryClient:
             path = f"{path}?{urllib.parse.urlencode(params)}"
         status, data = self._client.request("GET", path)
         if status >= 400:
-            raise RuntimeError(f"GET {path} failed: {status} {str(data)[:200]}")
+            raise FolioHttpError("GET", path, status, data)
         return cast("dict[str, Any]", data)
 
     def post(self, path: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         status, data = self._client.request("POST", path, dict(payload))
         if status not in (200, 201):
-            raise RuntimeError(f"POST {path} failed: {status} {str(data)[:200]}")
+            raise FolioHttpError("POST", path, status, data)
         return cast("dict[str, Any]", data)
 
     def put(self, path: str, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -55,11 +95,11 @@ class FolioInventoryClient:
             "PUT", path, dict(payload), accept="text/plain"
         )
         if status >= 400:
-            raise RuntimeError(f"PUT {path} failed: {status} {str(data)[:200]}")
+            raise FolioHttpError("PUT", path, status, data)
         return cast("dict[str, Any]", data)
 
     def delete(self, path: str) -> dict[str, Any]:
         status, data = self._client.request("DELETE", path, accept="text/plain")
         if status >= 400 and status != 404:
-            raise RuntimeError(f"DELETE {path} failed: {status} {str(data)[:200]}")
+            raise FolioHttpError("DELETE", path, status, data)
         return cast("dict[str, Any]", data)

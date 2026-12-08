@@ -19,6 +19,7 @@ from adapters.extractors.oai_pmh.axiell.runtime import (
     AXIELL_UAT_CONFIG,
     AxiellRuntimeConfig,
 )
+from adapters.steps.axiell_folio_sync.mapping import object_number
 from adapters.steps.axiell_folio_sync.models import SyncSource
 from adapters.steps.oai_pmh.guid_mapping import compute_guid
 from adapters.utils.axiell_changeset_reader import (
@@ -44,6 +45,8 @@ class TombstonedGuid:
     record_id: str
     guid: str
     changeset_id: str
+    # From the preserved content, so a failure to delete names the record.
+    object_number: str | None = None
 
 
 def tombstoned_guids(
@@ -63,7 +66,7 @@ def tombstoned_guids(
     record still holds is dropped and logged: deleting it would remove that
     live record's FOLIO records.
     """
-    candidates: dict[str, tuple[str, str]] = {}
+    candidates: dict[str, tuple[str, str, str | None]] = {}
     for row in rows:
         if not row.get("deleted"):
             continue
@@ -71,13 +74,17 @@ def tombstoned_guids(
         if guid is None:
             logger.info("tombstone_without_guid", source_id=row["id"])
             continue
-        candidates[row["id"]] = (guid, row["changeset"])
+        candidates[row["id"]] = (
+            guid,
+            row["changeset"],
+            object_number(row.get("content")),
+        )
 
     held_elsewhere = guids_held_by_other_records(
-        {record_id: guid for record_id, (guid, _) in candidates.items()}
+        {record_id: guid for record_id, (guid, _, _) in candidates.items()}
     )
     tombstones: list[TombstonedGuid] = []
-    for record_id, (guid, changeset_id) in candidates.items():
+    for record_id, (guid, changeset_id, number) in candidates.items():
         if guid in held_elsewhere:
             logger.error(
                 "Skipped tombstone: guid is held by another record",
@@ -85,7 +92,7 @@ def tombstoned_guids(
                 guid=guid,
             )
             continue
-        tombstones.append(TombstonedGuid(record_id, guid, changeset_id))
+        tombstones.append(TombstonedGuid(record_id, guid, changeset_id, number))
     return tombstones
 
 

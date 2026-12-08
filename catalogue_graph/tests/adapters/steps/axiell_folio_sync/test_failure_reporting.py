@@ -1,0 +1,339 @@
+"""Failed records are reported by reason and object number (platform#6666).
+
+Covers the reason on each error entry, the record it names, and the summary
+posted to Collection Information.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from typing import Any
+
+import httpx
+import pytest
+
+from adapters.steps.axiell_folio_sync.failure_notifier import (
+    MAX_REASONS,
+    MAX_RECORDS_PER_REASON,
+    FailureNotifier,
+    build_failure_message,
+)
+from adapters.steps.axiell_folio_sync.failures import reason_for_exception
+from adapters.steps.axiell_folio_sync.mapping import object_number
+from adapters.steps.axiell_folio_sync.models import (
+    AxiellFolioSyncEvent,
+    SyncErrorEntry,
+)
+from adapters.steps.axiell_folio_sync.report import AxiellFolioSyncReport
+from adapters.steps.axiell_folio_sync.run_axiell_folio_sync import run_sync
+from clients.folio_client import FolioHttpError
+from tests.adapters.steps.axiell_folio_sync.test_axiell_folio_sync import (
+    SELECTED,
+    FakeRefCache,
+    _FakeInventory,
+    _row,
+)
+
+OBJECT_NUMBER_035 = (
+    "<datafield tag='035'><subfield code='a'>(AltRefNo)MS.8204</subfield></datafield>"
+)
+WITH_OBJECT_NUMBER = SELECTED.replace("</record>", OBJECT_NUMBER_035 + "</record>")
+NO_NORMAL_LOCATION = WITH_OBJECT_NUMBER.replace(
+    "<datafield tag='984'><subfield code='b'>NORMAL/PATH</subfield></datafield>", ""
+)
+
+
+# -- the FOLIO error and its reason --
+
+
+def test_folio_error_keeps_the_one_line_summary_and_folio_messages() -> None:
+    body = {"errors": [{"message": "Holdings record does not exist"}]}
+
+    error = FolioHttpError("POST", "/inventory/items", 422, body)
+
+    assert str(error) == f"POST /inventory/items failed: 422 {body}"
+    assert (error.method, error.status) == ("POST", 422)
+    assert error.messages == ["Holdings record does not exist"]
+
+
+@pytest.mark.parametrize(
+    ("data", "messages"),
+    [
+        ({"message": "Not found"}, ["Not found"]),
+        ("  plain text error  ", ["plain text error"]),
+        ({}, []),
+        (None, []),
+    ],
+)
+def test_folio_error_reads_each_response_shape(data: Any, messages: list[str]) -> None:
+    assert FolioHttpError("GET", "/x", 400, data).messages == messages
+
+
+def test_reason_names_the_request_and_folio_message_without_record_ids() -> None:
+    error = FolioHttpError(
+        "PUT",
+        "/inventory/items/5ae77cf1-e8ee-56d8-8b4e-d1566033581c",
+        422,
+        {
+            "errors": [
+                {"message": "Item 5ae77cf1-e8ee-56d8-8b4e-d1566033581c is checked out"}
+            ]
+        },
+    )
+
+    assert reason_for_exception(error) == (
+        "FOLIO refused to update the item (422): Item <id> is checked out"
+    )
+
+
+def test_reason_for_a_server_error_or_network_failure() -> None:
+    assert reason_for_exception(
+        FolioHttpError("POST", "/holdings-storage/holdings", 503, "busy")
+    ) == ("FOLIO server error (503) trying to create the holdings")
+    assert (
+        reason_for_exception(httpx.ConnectError("refused")) == "Could not reach FOLIO"
+    )
+
+
+# -- error entries --
+
+
+def _captured_report(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    captured: dict[str, Any] = {}
+
+    def fake_to_s3(model: Any, s3_uri: str) -> None:
+        captured["report"] = model
+
+    monkeypatch.setattr("utils.reporting.pydantic_to_s3_json", fake_to_s3)
+    return captured
+
+
+def test_mapping_failure_records_reason_and_object_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _captured_report(monkeypatch)
+
+    run_sync(
+        AxiellFolioSyncEvent(job_id="job-1", changeset_ids=["cs1"]),
+        [_row("collect:1", NO_NORMAL_LOCATION)],
+        FakeRefCache(),  # type: ignore[arg-type]
+        _FakeInventory(),
+        dry_run=True,
+        manifest_bucket="bucket-1",
+    )
+
+    [entry] = captured["report"].errors
+    assert entry.stage == "mapping"
+    assert entry.reason == "Missing normal location (MARC 984$b)"
+    assert (entry.record_id, entry.object_number) == ("collect:1", "MS.8204")
+
+
+class _RejectingInventory(_FakeInventory):
+    """Nothing exists yet, and FOLIO refuses to create the item."""
+
+    def post(self, path: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        if path == "/inventory/items":
+            raise FolioHttpError(
+                "POST", path, 422, {"errors": [{"message": "Barcode must be unique"}]}
+            )
+        return {}
+
+    def delete(self, path: str) -> dict[str, Any]:
+        return {}
+
+
+def test_folio_refusal_records_a_readable_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _captured_report(monkeypatch)
+
+    run_sync(
+        AxiellFolioSyncEvent(job_id="job-1", changeset_ids=["cs1"]),
+        [_row("collect:1", WITH_OBJECT_NUMBER)],
+        FakeRefCache(),  # type: ignore[arg-type]
+        _RejectingInventory(),
+        dry_run=False,
+        manifest_bucket="bucket-1",
+    )
+
+    [entry] = captured["report"].errors
+    assert entry.stage == "upsert"
+    assert entry.reason == (
+        "FOLIO refused to create the item (422): Barcode must be unique"
+    )
+    assert entry.object_number == "MS.8204"
+
+
+def test_run_sync_hands_the_report_to_the_notifier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _captured_report(monkeypatch)
+    notified: list[AxiellFolioSyncReport] = []
+
+    run_sync(
+        AxiellFolioSyncEvent(job_id="job-1", changeset_ids=["cs1"]),
+        [_row("collect:1", NO_NORMAL_LOCATION)],
+        FakeRefCache(),  # type: ignore[arg-type]
+        _FakeInventory(),
+        dry_run=True,
+        manifest_bucket="bucket-1",
+        failure_notifier=notified.append,
+    )
+
+    [report] = notified
+    assert len(report.errors) == 1
+
+
+def test_object_number_never_raises() -> None:
+    assert object_number(WITH_OBJECT_NUMBER) == "MS.8204"
+    assert object_number(SELECTED) is None
+    assert object_number("<record><oops") is None
+    assert object_number(None) is None
+
+
+# -- the summary --
+
+
+def _error(
+    record: int, reason: str | None, number: str | None = None
+) -> SyncErrorEntry:
+    return SyncErrorEntry(
+        source_id=f"collect:{record}",
+        changeset_id="cs1",
+        stage="mapping",
+        error="detail",
+        timestamp="2026-12-07T10:00:00+00:00",
+        reason=reason,
+        record_id=f"collect:{record}",
+        object_number=number,
+    )
+
+
+def _report(
+    errors: list[SyncErrorEntry], *, dry_run: bool = False
+) -> AxiellFolioSyncReport:
+    return AxiellFolioSyncReport(
+        job_id="20261207T1000",
+        source="axiell_uat",
+        changeset_ids=["cs1"],
+        dry_run=dry_run,
+        folio_target="test",
+        counts={},
+        errors=errors,
+        s3_bucket="wellcomecollection-axiell-folio-sync-manifests",
+    )
+
+
+def test_no_message_when_nothing_failed() -> None:
+    assert build_failure_message(_report([])) is None
+
+
+def test_failures_grouped_by_reason_largest_first() -> None:
+    message = build_failure_message(
+        _report(
+            [
+                _error(1, "Missing title (MARC 245$a)", "MS.1"),
+                _error(2, "Missing normal location (MARC 984$b)", "MS.2"),
+                _error(3, "Missing normal location (MARC 984$b)"),
+                _error(4, None),
+            ]
+        )
+    )
+
+    assert message is not None
+    assert message.title == "Axiell to FOLIO sync: 4 failure(s)"
+    text = message.text
+    assert "*Source:* axiell_uat to FOLIO test" in text
+    assert text.index("*Missing normal location (MARC 984$b)* (2)") < text.index(
+        "*Missing title (MARC 245$a)* (1)"
+    )
+    # Named by object number where the record has one, else by record id.
+    assert "- MS.2 (collect:2)" in text
+    assert "- collect:3" in text
+    assert "*Cause not recorded* (1)" in text
+    assert (
+        "https://s3.console.aws.amazon.com/s3/object/"
+        "wellcomecollection-axiell-folio-sync-manifests?region=eu-west-1"
+        "&prefix=manifests/axiell_uat/20261207T1000.json"
+    ) in text
+
+
+def test_message_mentions_the_slack_group_when_given() -> None:
+    errors = [_error(1, "Missing title (MARC 245$a)")]
+
+    mentioned = build_failure_message(_report(errors), slack_group_id="S0123ABCD")
+    unmentioned = build_failure_message(_report(errors))
+
+    assert mentioned is not None and unmentioned is not None
+    assert mentioned.text.startswith("<!subteam^S0123ABCD> ")
+    assert "subteam" not in unmentioned.text
+
+
+def test_bulk_failure_is_capped_per_reason_and_by_reason() -> None:
+    errors = [_error(n, "FOLIO refused to create the item (422)") for n in range(50)]
+    errors += [_error(100 + n, f"Reason {n}") for n in range(MAX_REASONS + 2)]
+
+    message = build_failure_message(_report(errors))
+
+    assert message is not None
+    text = message.text
+    # The large group shows its first records; the other reasons have one each,
+    # and only MAX_REASONS reasons are shown in all.
+    assert text.count("- collect:") == MAX_RECORDS_PER_REASON + MAX_REASONS - 1
+    assert f"- and {50 - MAX_RECORDS_PER_REASON} more" in text
+    assert "And 3 more reason(s), covering 3 failure(s)." in text
+    assert len(text) <= 8000
+
+
+class _FakeSns:
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.published: list[dict[str, Any]] = []
+
+    def publish(self, **kwargs: Any) -> dict[str, Any]:
+        if self.fail:
+            raise RuntimeError("SNS unavailable")
+        self.published.append(kwargs)
+        return {"MessageId": "m1", "ResponseMetadata": {"HTTPStatusCode": 200}}
+
+
+def test_notifier_posts_to_the_topic() -> None:
+    sns = _FakeSns()
+
+    FailureNotifier("arn:topic", sns_client=sns)(_report([_error(1, "Reason")]))
+
+    [published] = sns.published
+    assert published["TopicArn"] == "arn:topic"
+    payload = json.loads(json.loads(published["Message"])["default"])
+    assert payload["content"]["title"] == "Axiell to FOLIO sync: 1 failure(s)"
+
+
+def test_notifier_mentions_its_slack_group() -> None:
+    sns = _FakeSns()
+
+    FailureNotifier("arn:topic", sns_client=sns, slack_group_id="S0123ABCD")(
+        _report([_error(1, "Reason")])
+    )
+
+    [published] = sns.published
+    payload = json.loads(json.loads(published["Message"])["default"])
+    assert payload["content"]["description"].startswith("<!subteam^S0123ABCD> ")
+
+
+def test_notifier_skips_dry_runs_and_clean_runs() -> None:
+    sns = _FakeSns()
+    notifier = FailureNotifier("arn:topic", sns_client=sns)
+
+    notifier(_report([_error(1, "Reason")], dry_run=True))
+    notifier(_report([]))
+
+    assert sns.published == []
+
+
+def test_notifier_never_raises() -> None:
+    # A raise here would fail the run after its writes, and the retry would
+    # rewrite the whole changeset.
+    FailureNotifier("arn:topic", sns_client=_FakeSns(fail=True))(
+        _report([_error(1, "Reason")])
+    )

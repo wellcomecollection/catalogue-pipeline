@@ -208,8 +208,8 @@ Reconciliation is split between the adapter and the transformer:
 Because detection writes durable facts rather than emitting deletions directly, any number of pipeline stacks
 can deliver the same deletion independently. Consumers read through
 `adapters.utils.axiell_changeset_reader.AxiellChangesetReader`, which owns the store wiring and the liveness
-check. The transformer consumes both streams; the Axiell to FOLIO sync reads records through the reader today
-and adopts `iter_deletions()` with platform#6440.
+check. Both the transformer and the Axiell to FOLIO sync consume both streams: the sync reads records through the
+reader and suppresses or deletes the FOLIO records for each superseded GUID from `iter_deletions()`.
 
 If indexing a tombstone fails, the error lands in the transformer report and fires the per-pipeline
 transformer-failures alarm, but the execution still succeeds. Facts are only read by runs for their original

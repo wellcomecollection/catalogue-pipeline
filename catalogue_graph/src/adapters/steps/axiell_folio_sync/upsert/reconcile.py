@@ -15,6 +15,7 @@ from collections.abc import Callable
 
 import structlog
 
+from ..failures import reason_for_exception
 from ..folio import FolioInventoryOps
 from ..mapping import _holdings_id, _instance_id, _item_id
 from ..results import EntityResult, GuidCascadeResult, UpsertError
@@ -69,7 +70,9 @@ def _cascade_by_guid(
                 ),
             )
     except Exception as exc:
-        result.errors.append(UpsertError(type="api", detail=str(exc)))
+        result.errors.append(
+            UpsertError(type="api", detail=str(exc), reason=reason_for_exception(exc))
+        )
         logger.error(
             "reconcile cascade error", guid=guid, error=str(exc), exc_info=True
         )
@@ -117,7 +120,11 @@ def hide_by_guid(
                 ),
             )
         except Exception as exc:
-            result.errors.append(UpsertError(type="api", detail=str(exc)))
+            result.errors.append(
+                UpsertError(
+                    type="api", detail=str(exc), reason=reason_for_exception(exc)
+                )
+            )
             logger.error("hide error", guid=guid, error=str(exc), exc_info=True)
     return result
 

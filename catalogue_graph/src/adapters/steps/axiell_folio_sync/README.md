@@ -54,16 +54,17 @@ The design, record-selection rules and tombstone semantics are specified in
      mapping error and its FOLIO records are left as they were: the stylesheet emits the marker on every record, so
      its absence is a harvest fault, and hiding on it could hide every synced record. The transformer suppresses
      such a record. The transformer also suppresses `AMSG` resource guides, which the sync does not check for.
-   * **Mapping** (`mapping.py`): MARCXML → typed Pydantic payloads for Instance, Holdings and Item. FOLIO reference
-     UUIDs (locations, material types, loan types, …) are resolved via `RefCache`, loaded once per invocation from the
-     FOLIO tenant and reused across warm Lambda starts.
-   * **Upsert** (`upsert.py`): writes in Instance → Holdings → Item order via OKAPI, with best-effort rollback if a
-     later entity write fails. Each record's FOLIO id comes from its AxC GUID (MARC `001`, itself a UUID): the
-     instance takes the GUID as its id, and the holdings and item take a UUIDv5 in the GUID. The id is sent on
-     create, and the sync finds the record again by it on every later run. The sync sends no hrid, so FOLIO
-     generates it. The GUID is not written anywhere else: staff reach it through the instance, whose id it is. The
-     instance carries the `Synched by Axiell` instance status. On update, `identifiers` and `statisticalCodeIds` are
-     merged, so entries added in FOLIO are kept.
+   * **Mapping** (the `mapping/` package, entry point `select_and_build` in `builders.py`): MARCXML → typed
+     Pydantic payloads for Instance, Holdings and Item. FOLIO reference UUIDs (locations, material types, loan types,
+     …) are resolved via `RefCache`, loaded once per invocation from the FOLIO tenant and reused across warm Lambda
+     starts.
+   * **Upsert** (the `upsert/` package, entry point `upsert_from_payloads` in `writer.py`): writes in Instance →
+     Holdings → Item order via OKAPI, with best-effort rollback if a later entity write fails. Each record's FOLIO
+     id comes from its AxC GUID (MARC `001`, itself a UUID): the instance takes the GUID as its id, and the holdings
+     and item take a UUIDv5 in the GUID. The id is sent on create, and the sync finds the record again by it on every
+     later run. The sync sends no hrid, so FOLIO generates it. The GUID is not written anywhere else: staff reach it
+     through the instance, whose id it is. The instance carries the `Synched by Axiell` instance status. On update,
+     `identifiers` and `statisticalCodeIds` are merged, so entries added in FOLIO are kept.
 5. **Pass 2 — reconciliation deletes** (see [Reconciliation deletes](#reconciliation-deletes) below): the deletion
    facts from `iter_deletions()` and the tombstoned GUIDs are actioned against FOLIO *after* the upsert pass.
 6. Results are published via a single `PipelineReport` (`report.py`): one JSON run report to S3 plus CloudWatch
@@ -147,6 +148,8 @@ Environment variables (injected by Terraform in Lambda):
 | `MANIFEST_S3_BUCKET` | Bucket for JSON run reports                                          |
 | `DRY_RUN`            | Default dry-run behaviour (`true` unless overridden by the event)    |
 | `HARD_DELETE`        | Delete rather than suppress in Pass 2 (`false` in code, `true` in Terraform; the event overrides) |
+| `FAILURE_NOTIFICATION_TOPIC_ARN` | Chatbot SNS topic for the failed-records summary; unset (Terraform `failure_notification_topic_arn` null) posts nothing |
+| `FAILURE_NOTIFICATION_SLACK_GROUP_ID` | Slack user group the summary mentions (Terraform `failure_notification_slack_group_id`); unset mentions no one |
 
 For local runs, `OKAPI_URL` / `OKAPI_TENANT` / `OKAPI_USERNAME` / `OKAPI_PASSWORD` override the corresponding SSM
 fields (and skip SSM entirely if all four are set).
@@ -183,6 +186,25 @@ going back to FOLIO. Writes made before a failed upsert, and any rollback delete
 AWS_PROFILE=platform-developer uv run python scripts/axiell_folio_activity_log.py \
   s3://wellcomecollection-axiell-folio-sync-manifests/manifests/<source>/<job_id>.json --out activity.csv
 ```
+
+## Failed records
+
+Each error entry in the report carries a `reason`: the cause without the record's own values, such as
+`Missing normal location (MARC 984$b)` or `FOLIO refused to create the item (422): <FOLIO's message>`, so every record
+that failed for the same cause shares one (`failures.py`, and the `reason` on each `MappingError`). It also carries the
+Axiell record id and, where the record has one, its object number, which is how staff find it in Collections.
+
+When `FAILURE_NOTIFICATION_TOPIC_ARN` is set, a run that wrote to FOLIO and had failures posts a summary through that
+Chatbot topic (`failure_notifier.py`): the failures grouped by reason, largest first, with a count for each, up to 10
+records under each reason and up to 10 reasons, and a link to the run report for the full list. With
+`FAILURE_NOTIFICATION_SLACK_GROUP_ID` set, it opens by mentioning that Slack user group, so Collection Information are
+notified in the platform channel the summary is posted to. Dry runs post nothing.
+Posting never fails the run: an error there is logged, because failing the run after its writes would make Step
+Functions retry the whole changeset.
+
+A record that fails does not fail the execution. A run that fails as a whole (the FOLIO login, the adapter read, a
+Lambda timeout) fails its Step Functions execution, which alarms in the platform channel (`cloudwatch.tf` in the
+module). Such a run writes no report, so its logs are the record of it.
 
 ## Running locally
 

@@ -22,7 +22,16 @@ from utils.marc import parse_single_marc_record
 
 
 class MappingError(ValueError):
-    """Raised when a required MARC field is absent or a lookup cannot be resolved."""
+    """Raised when a required MARC field is absent or a lookup cannot be resolved.
+
+    ``reason`` states the cause without the record's own values, so failures
+    with the same cause can be grouped in a failure summary. It defaults to the
+    message.
+    """
+
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason or message
 
 
 @dataclass
