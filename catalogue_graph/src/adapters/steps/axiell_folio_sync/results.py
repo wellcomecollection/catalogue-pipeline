@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from adapters.steps.axiell_folio_sync.models import RolledBackRecord
+
 
 class EntityResult(BaseModel):
     """Outcome of upserting a single FOLIO entity (instance / holdings / item)."""
@@ -35,6 +37,9 @@ class UpsertResult(BaseModel):
     holdings: EntityResult = Field(default_factory=EntityResult)
     item: EntityResult = Field(default_factory=EntityResult)
     errors: list[UpsertError] = Field(default_factory=list)
+    # Records this upsert created and deleted again after a later write failed.
+    # Only rollbacks that succeeded are listed.
+    rolled_back: list[RolledBackRecord] = Field(default_factory=list)
     # Existing administrative notes that mention Axiell but do not carry our
     # label; see upsert.entities._stray_location_notes. Reported, never actioned.
     stray_location_notes: list[str] = Field(default_factory=list)

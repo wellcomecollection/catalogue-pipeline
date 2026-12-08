@@ -19,8 +19,8 @@ module "pipeline" {
   index_dates = {
     source     = "2026-09-30"
     identified = "2026-09-30"
-    merged     = "2026-09-30"
-    initial    = "2026-09-30"
+    merged     = "2026-11-17"
+    initial    = "2026-11-17"
     augmented  = "2026-09-30"
     works      = "2026-11-16"
     concepts   = "2026-09-30"

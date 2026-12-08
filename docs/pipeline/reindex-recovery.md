@@ -4,7 +4,7 @@ What to do when parts of a reindex fail or go missing. Everything here was learn
 
 ## How work reaches the index
 
-Works flow through works-source, works-identified (id-minter), matcher, merger and works-denormalised, then ingest windows carry them into works-indexed. The id-minter and the graph ingest are windowed: a scheduled tick covers a recent time slice (`indexed_at` in works-source for the id-minter; for the graph, ingest and inferrer, `indexed_at` in works-denormalised and images-initial where those indices stamp it, otherwise the matcher's `state.mergedTime` or `modifiedTime`). Windows only ever cover the recent past, so a document whose timestamp falls in a span the ticks have already passed (a late transform, a redrive, a quiesce period) is never picked up, and nothing fails or alarms because no stage saw an error. Compare stage counts (source vs identified, denormalised vs indexed) to find gaps; do not rely on alarms.
+Works flow through works-source and works-identified (id-minter). The id-minter also appends each work to the `works_identified` Iceberg table, and the batch merger merges the components that changed since its last run into works-denormalised and images-initial. Ingest windows then carry them into works-indexed. The id-minter and the graph ingest are windowed: a scheduled tick covers a recent time slice (`indexed_at` in works-source for the id-minter, and `indexed_at` in works-denormalised and images-initial for the graph, ingest and inferrer). Windows only ever cover the recent past, so a document whose timestamp falls in a span the ticks have already passed (a late transform, a redrive, a quiesce period) is never picked up, and nothing fails or alarms because no stage saw an error. Compare stage counts (source vs identified, denormalised vs indexed) to find gaps; do not rely on alarms.
 
 ## Rules that hold everywhere
 
@@ -33,11 +33,23 @@ A FAILED ingest execution has usually already written its batch, because the bul
 ## Late and redriven merges
 Before replaying a window, check that no `graph-pipeline-ingestor` execution for it is still running. The replay's loader deletes the window's parquet files before writing its own, so an earlier indexer still reading them would fail on missing objects.
 
-## Redriven merges miss ingest windows
+## Merging a work again
 
-`state.mergedTime` is the time the matcher matched a work, and it versions works-denormalised writes so an older merge never overwrites a newer one. It is not when the work became visible: a merger backlog or a DLQ redrive can write a work long after its `mergedTime`, past the windows that would cover it. Windows therefore select on `indexed_at` where an index stamps it on every write, so a late or redriven merge lands in the window it was actually written in. An index stamps `indexed_at` when its mapping declares the field: the `set-indexed-at` ingest pipeline is attached to works-denormalised and images-initial only then. Documents without `indexed_at` (every document in an index whose mapping lacks it, and those written before the field was added) are windowed on the matcher's time instead. In the 2026-10-20 reindex (wellcomecollection/platform#6585), a merger backlog of about 15 minutes left 41 Visible and 108 non-visible works out of the served index this way.
+The batch merger merges a component only when one of its works has a new row in the `works_identified` table. To merge a work again, replay the id-minter for it in ids mode:
 
-Where works are windowed on the matcher's time, a late or redriven merge can still miss its window. Re-inject their ids on the id-minter output topic, which feeds the matcher (`pipeline_inject_messages.py`), so they are merged afresh with a current `state.mergedTime`.
+```json
+{"job_id": "remerge-01", "ids": ["Work[sierra-system-number/b1000001]"]}
+```
+
+The id-minter appends a row even when Elasticsearch already holds that version of the work. The batch merger then sees the component as changed, merges all of its works and images, and stamps a new `indexed_at` on each, so the next ingest window picks them up.
+
+Re-injecting ids on the id-minter output topic (`pipeline_inject_messages.py`) does not do this, because the batch merger reads only the table.
+
+`state.mergedTime` is the commit time of the table snapshot the batch merger read. It versions the writes to works-denormalised and to works-indexed, so an older merge never overwrites a newer one. It is not the time the work was written, which is why windows select on `indexed_at`.
+
+A repair made directly in Elasticsearch does not reach the table, so the batch merger writes the old copy again the next time the component merges. Make the repair through the id-minter, or add the row to the table as well.
+
+To merge every work again, delete the batch merger's baseline (see the [merger README](../../catalogue_graph/src/merger/README.md)).
 
 ## Searchability traps when verifying
 
