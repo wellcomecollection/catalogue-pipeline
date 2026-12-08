@@ -98,6 +98,10 @@ in the following format:
 
 The `start_time` property is optional. If not specified, it will automatically be set to `<end_time> - 15 minutes`.
 
+When running against a deployed pipeline, also pass `index_dates`, copied from the input of a recent scheduled
+execution. Without it each index name is built from the pipeline date, which is not always the index the scheduled
+runs read and write.
+
 ## Full reindex
 
 When running a full reindex from source data (i.e. fully populating the denormalised index), the incremental pipeline
@@ -121,7 +125,8 @@ After adding or changing a row, both halves need to run before the override reac
 1. Run the monthly pipeline (or just the `weco_concepts` nodes extractor and bulk loader) so the `SourceConcept`
    node exists.
 2. Run the incremental pipeline in full reindex mode, i.e. `graph-extractors-incremental-{pipeline_date}` followed
-   by `graph-bulk-loaders-incremental-{pipeline_date}` with the `window` property left out of the input.
+   by `graph-bulk-loaders-incremental-{pipeline_date}` with the `window` property left out of the input and
+   `index_dates` included (see [Running the pipeline manually](#running-the-pipeline-manually)).
 
 Step 2 is required, not optional. The incremental pipeline only extracts concepts attached to works modified inside
 its window, so on the normal 15-minute schedule a newly added row does not get its edge until some work carrying
