@@ -1,9 +1,9 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from inferrer.models import CacheSnapshotIds, CopyFromCacheEvent
-from inferrer.steps import copy_from_cache
+from inferrer.models import CacheSnapshotIds, CommitCacheEvent, CopyFromCacheEvent
+from inferrer.steps import commit_cache, copy_from_cache
 from inferrer.steps.copy_from_cache import CopyFromCacheFailedError
 from tests.inferrer.conftest import CacheTables
 from tests.inferrer.factories import (
@@ -14,6 +14,8 @@ from tests.inferrer.factories import (
     inference_config,
     info_json_url,
     initial_image_doc,
+    make_augmented_image,
+    stage_cache_rows,
 )
 from tests.mocks import (
     MockCloudwatchClient,
@@ -126,15 +128,16 @@ def test_the_rest_of_the_document_is_that_of_the_initial_image(
 
 
 def test_every_image_of_the_partition_is_written(cache_tables: CacheTables) -> None:
-    image_ids = [f"img{n:03d}" for n in range(30)]
+    # More images than three batches hold.
+    image_ids = [f"img{n:03d}" for n in range(170)]
     _seed_initial_images(*image_ids)
     cache_tables.cache(*image_ids)
 
     report = _copy(_event(cache_tables, *image_ids))
 
-    assert report.copied_count == 30
+    assert report.copied_count == 170
     assert sorted(_indexed()) == image_ids
-    assert _reported("copied_count") == 30
+    assert _reported("copied_count") == 170
     assert _reported("changed_thumbnail_count") == 0
     assert _reported("failure_count") == 0
 
@@ -199,6 +202,40 @@ def test_the_hash_and_inferred_time_are_those_of_the_row_inferred_last(
     assert state["inferredTime"] == expected
 
 
+def test_the_hash_and_inferred_time_are_those_of_a_features_row_inferred_last(
+    cache_tables: CacheTables,
+) -> None:
+    _seed_initial_images("imgA")
+    later_row = features_cache_row("imgA", minutes=5)
+    later_row["thumbnail_sha256"] = "sha-later"
+    append_cache_rows(cache_tables.features, later_row)
+    append_cache_rows(cache_tables.image_properties, image_properties_cache_row("imgA"))
+
+    _copy(_event(cache_tables, "imgA"))
+
+    state = _indexed()["imgA"]["state"]
+    assert state["thumbnailSha256"] == "sha-later"
+    expected = (WRITTEN + timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+    assert state["inferredTime"] == expected
+
+
+def test_data_staged_by_inference_and_committed_is_copied(
+    cache_tables: CacheTables,
+) -> None:
+    _seed_initial_images("imgA")
+    commit_event = CommitCacheEvent(pipeline_date=PIPELINE_DATE, graph_date="dev")
+    stage_cache_rows(commit_event, CACHE_CONFIG, "imgA")
+    commit_cache.handler(commit_event, use_rest_api_table=False)
+
+    _copy(_event(cache_tables, "imgA"))
+
+    inferred = make_augmented_image("imgA").model_dump(mode="json")["state"]
+    state = _indexed()["imgA"]["state"]
+    assert state["inferredData"] == inferred["inferredData"]
+    assert state["thumbnailSha256"] == inferred["thumbnailSha256"]
+    assert state["inferredTime"] == inferred["inferredTime"]
+
+
 OLD_THUMBNAIL_URL = "https://iiif.test/image/old/default.jpg"
 
 
@@ -223,6 +260,67 @@ def test_an_image_whose_thumbnail_url_is_not_the_cached_one_is_skipped(
     assert report.changed_thumbnail_count == 1
     assert report.failure_count == 0
     assert _reported("changed_thumbnail_count") == 1
+
+
+def test_an_image_with_no_iiif_location_is_skipped(cache_tables: CacheTables) -> None:
+    mock_es_secrets("inferrer", PIPELINE_DATE)
+    document = initial_image_doc("imgA", info_json_url("imgA"))
+    document["locations"] = []
+    MockElasticsearchClient.index(
+        index=f"images-initial-{PIPELINE_DATE}", id="imgA", document=document
+    )
+    cache_tables.cache("imgA")
+
+    report = _copy(_event(cache_tables, "imgA"))
+
+    assert _indexed() == {}
+    assert report.changed_thumbnail_count == 1
+    assert report.failure_count == 0
+
+
+def test_the_step_fails_when_the_features_row_is_of_another_model_identity(
+    cache_tables: CacheTables,
+) -> None:
+    _seed_initial_images("imgA")
+    append_cache_rows(
+        cache_tables.features, features_cache_row("imgA", model_identity="other-model")
+    )
+    append_cache_rows(cache_tables.image_properties, image_properties_cache_row("imgA"))
+
+    with pytest.raises(CopyFromCacheFailedError, match="imgA has no cached rows"):
+        _copy(_event(cache_tables, "imgA"))
+
+    assert _indexed() == {}
+
+
+def test_the_step_fails_when_the_image_properties_row_is_of_another_encoder_version(
+    cache_tables: CacheTables,
+) -> None:
+    _seed_initial_images("imgA")
+    append_cache_rows(cache_tables.features, features_cache_row("imgA"))
+    append_cache_rows(
+        cache_tables.image_properties,
+        image_properties_cache_row("imgA", palette_encoder_version="palette-v0"),
+    )
+
+    with pytest.raises(CopyFromCacheFailedError, match="imgA has no cached rows"):
+        _copy(_event(cache_tables, "imgA"))
+
+    assert _indexed() == {}
+
+
+def test_rows_of_another_model_identity_are_not_copied(
+    cache_tables: CacheTables,
+) -> None:
+    _seed_initial_images("imgA")
+    cache_tables.cache("imgA")
+    other_row = features_cache_row("imgA", model_identity="other-model", minutes=5)
+    append_cache_rows(cache_tables.features, other_row | {"features": [0.25] * 8})
+
+    _copy(_event(cache_tables, "imgA"))
+
+    features = _indexed()["imgA"]["state"]["inferredData"]["features"]
+    assert features == [0.5] * 8
 
 
 def test_the_step_fails_when_the_rows_of_an_image_are_for_different_thumbnail_urls(
@@ -309,7 +407,8 @@ def test_documents_are_written_with_the_version_of_their_modified_time(
 
     (action,) = MockElasticsearchClient.inputs
     assert action["_version_type"] == "external_gte"
-    assert action["_version"] > 0
+    modified_time = datetime(2026, 6, 10, 12, 0, tzinfo=UTC)
+    assert action["_version"] == int(modified_time.timestamp() * 1000)
 
 
 def test_an_id_missing_from_the_initial_index_is_warned_about(
