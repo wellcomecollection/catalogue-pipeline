@@ -96,8 +96,11 @@ def df_from_s3_parquet(s3_file_uri: str) -> pl.DataFrame:
     return df
 
 
-def table_from_s3_parquet(s3_file_uri: str, columns: list[str]) -> pa.Table:
-    """Read a parquet file from S3, reading only the named columns. Nested fields use dotted paths."""
+def table_from_s3_parquet(
+    s3_file_uri: str, columns: list[str] | None = None
+) -> pa.Table:
+    """Read a parquet file from S3, reading only the named columns, or all of them.
+    Nested fields use dotted paths."""
     transport_params = {"client": boto3.client("s3")}
     with smart_open.open(s3_file_uri, "rb", transport_params=transport_params) as f:
         return pq.read_table(f, columns=columns)
@@ -120,17 +123,19 @@ def delete_s3_object(s3_uri: str) -> None:
     boto3.client("s3").delete_object(Bucket=uri.bucket_id, Key=uri.key_id)
 
 
-def delete_s3_objects(bucket: str, prefix: str, suffix: str) -> int:
-    """Delete every object under the prefix whose key ends with the suffix, returning the count."""
+def list_s3_objects(bucket: str, prefix: str) -> list[dict]:
+    """The listing entry of every object under the prefix, with its Key and Size."""
+    paginator = boto3.client("s3").get_paginator("list_objects_v2")
+    s3_objects = []
+    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+        s3_objects.extend(page.get("Contents", []))
+    return s3_objects
+
+
+def delete_s3_keys(bucket: str, keys: list[str]) -> dict[str, str]:
+    """Delete the objects, returning the S3 error code of each key that was not deleted."""
     s3_client = boto3.client("s3")
-    keys = [
-        s3_object["Key"]
-        for page in s3_client.get_paginator("list_objects_v2").paginate(
-            Bucket=bucket, Prefix=prefix
-        )
-        for s3_object in page.get("Contents", [])
-        if s3_object["Key"].endswith(suffix)
-    ]
+    error_codes = {}
 
     # DeleteObjects takes at most 1000 keys per request.
     for i in range(0, len(keys), 1000):
@@ -138,9 +143,20 @@ def delete_s3_objects(bucket: str, prefix: str, suffix: str) -> int:
             Bucket=bucket,
             Delete={"Objects": [{"Key": k} for k in keys[i : i + 1000]], "Quiet": True},
         )
-        if response.get("Errors"):
-            raise RuntimeError(f"Failed to delete S3 objects: {response['Errors']}")
+        for error in response.get("Errors", []):
+            error_codes[error["Key"]] = error["Code"]
+    return error_codes
 
+
+def delete_s3_objects(bucket: str, prefix: str, suffix: str) -> int:
+    """Delete every object under the prefix whose key ends with the suffix, returning the count."""
+    keys = []
+    for s3_object in list_s3_objects(bucket, prefix):
+        if s3_object["Key"].endswith(suffix):
+            keys.append(s3_object["Key"])
+
+    if error_codes := delete_s3_keys(bucket, keys):
+        raise RuntimeError(f"Failed to delete S3 objects: {error_codes}")
     return len(keys)
 
 

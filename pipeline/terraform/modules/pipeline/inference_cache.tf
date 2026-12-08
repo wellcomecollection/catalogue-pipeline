@@ -1,5 +1,5 @@
 # Access to the inference cache tables (RFC 095), which every pipeline date shares.
-# The code creates the tables on first use. No role has these policies yet.
+# The code creates the tables on first use.
 
 locals {
   inference_cache_s3_tables_bucket_arn = "arn:aws:s3tables:eu-west-1:${data.aws_caller_identity.current.account_id}:bucket/${local.infra_critical.catalogue_pipeline_table_bucket_name}"
@@ -73,4 +73,66 @@ data "aws_iam_policy_document" "inference_cache_read_append" {
       values   = local.inference_cache_table_names
     }
   }
+}
+
+# The commit step of the image inferrer state machine, which appends the rows the
+# inference tasks staged in S3 to the cache tables and deletes the staged files.
+module "inference_cache_commit_lambda" {
+  count  = var.image_inference.use_cache ? 1 : 0
+  source = "../pipeline_lambda"
+
+  service_name = "image-inference-cache-commit"
+  description  = "Appends the rows that inference tasks staged in S3 to the inference cache tables."
+
+  pipeline_date       = var.pipeline_date
+  ecr_repository_name = data.aws_ecr_repository.unified_pipeline_lambda.name
+
+  image_config = {
+    command = ["inferrer.steps.commit_cache.lambda_handler"]
+  }
+
+  # Appending one group of staged files, at most 128 MB of Parquet, takes up to
+  # 1.5 GB.
+  memory_size = 4096
+  timeout     = 900
+
+  environment_variables = {
+    PIPELINE_DATE    = var.pipeline_date
+    GRAPH_DATE       = var.graph_date
+    S3_TABLES_BUCKET = local.infra_critical.catalogue_pipeline_table_bucket_name
+  }
+}
+
+data "aws_iam_policy_document" "inference_cache_commit_staged_files" {
+  statement {
+    actions   = ["s3:ListBucket"]
+    resources = ["arn:aws:s3:::wellcomecollection-catalogue-graph"]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["graph-*/pipeline-${var.pipeline_date}/inferrer/staged/*"]
+    }
+  }
+
+  statement {
+    actions = ["s3:GetObject", "s3:DeleteObject"]
+    resources = [
+      "arn:aws:s3:::wellcomecollection-catalogue-graph/graph-*/pipeline-${var.pipeline_date}/inferrer/staged/*"
+    ]
+  }
+}
+
+data "aws_iam_policy_document" "inference_cache_commit" {
+  source_policy_documents = [
+    data.aws_iam_policy_document.inference_cache_read_append.json,
+    data.aws_iam_policy_document.inference_cache_commit_staged_files.json,
+    data.aws_iam_policy_document.inference_manager_cloudwatch_write.json,
+  ]
+}
+
+resource "aws_iam_role_policy" "inference_cache_commit" {
+  count  = var.image_inference.use_cache ? 1 : 0
+  role   = module.inference_cache_commit_lambda[0].lambda_role_name
+  policy = data.aws_iam_policy_document.inference_cache_commit.json
 }
