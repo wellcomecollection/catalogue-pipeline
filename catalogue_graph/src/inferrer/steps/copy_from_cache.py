@@ -160,19 +160,9 @@ def local_handler(parser: ArgumentParser) -> None:
     args = parser.parse_args()
     validate_es_mode_for_writes(parser, args)
 
-    # A local run copies from the tables' current snapshots.
-    inference_config = ImageInferenceConfig.from_env()
-    cache = InferenceCache.open(inference_config, args.use_rest_api_table)
-    if cache.snapshot_ids is None:
-        parser.error("The inference cache tables are empty.")
-    args.cache_snapshot_ids = cache.snapshot_ids
-
     event = CopyFromCacheEvent.from_argparser(args)
     result = handler(
-        event,
-        es_mode=args.es_mode,
-        inference_config=inference_config,
-        use_rest_api_table=args.use_rest_api_table,
+        event, es_mode=args.es_mode, use_rest_api_table=args.use_rest_api_table
     )
     print(result.model_dump_json())
 

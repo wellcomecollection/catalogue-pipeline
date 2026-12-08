@@ -154,6 +154,22 @@ def test_rows_are_read_at_the_snapshots_of_the_event(
     assert features == [0.5] * 8
 
 
+def test_an_event_without_snapshot_ids_is_read_at_the_current_snapshots(
+    cache_tables: CacheTables,
+) -> None:
+    _seed_initial_images("imgA")
+    cache_tables.cache("imgA")
+    event = _event(cache_tables, "imgA")
+    event.cache_snapshot_ids = None
+    later_row = features_cache_row("imgA", minutes=5) | {"features": [0.25] * 8}
+    append_cache_rows(cache_tables.features, later_row)
+
+    _copy(event)
+
+    features = _indexed()["imgA"]["state"]["inferredData"]["features"]
+    assert features == [0.25] * 8
+
+
 def test_the_latest_row_of_an_image_is_copied(cache_tables: CacheTables) -> None:
     _seed_initial_images("imgA")
     cache_tables.cache("imgA")
@@ -326,6 +342,7 @@ def test_a_snapshot_the_table_does_not_have_is_refused(
     _seed_initial_images("imgA")
     cache_tables.cache("imgA")
     event = _event(cache_tables, "imgA")
+    assert event.cache_snapshot_ids is not None
     event.cache_snapshot_ids.features = 1
 
     with pytest.raises(ValueError, match="has no snapshot 1"):
