@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from itertools import batched
 
 import structlog
+from pyiceberg.exceptions import NoSuchTableError
 
 from core.find_work import (
     normalise_lambda_input,
@@ -75,6 +76,17 @@ def _copy_partitions(
     return partitions
 
 
+def _open_cache(
+    inference_config: ImageInferenceConfig, use_rest_api_table: bool
+) -> InferenceCache | None:
+    """The cache at its current snapshots. Returns None if a table does not exist yet."""
+    try:
+        return InferenceCache.open(inference_config, use_rest_api_table)
+    except NoSuchTableError:
+        logger.warning("Inference cache tables do not exist yet")
+        return None
+
+
 def _split_by_cache(
     event: FindWorkEvent,
     thumbnail_urls: Mapping[str, str | None],
@@ -85,8 +97,10 @@ def _split_by_cache(
     hits: set[str] = set()
     copy_partitions: list[CopyFromCacheEvent] = []
     # An empty window does not read the cache.
+    cache = None
     if thumbnail_urls:
-        cache = InferenceCache.open(inference_config, use_rest_api_table)
+        cache = _open_cache(inference_config, use_rest_api_table)
+    if cache is not None:
         hits = cache.hits(thumbnail_urls)
         if hits:
             snapshot_ids = cache.snapshot_ids

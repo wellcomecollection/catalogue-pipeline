@@ -19,7 +19,6 @@ import json
 import os
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
 
 import structlog
 from PIL import Image
@@ -30,6 +29,7 @@ from inferrer.aspect_ratio import aspect_ratio
 from inferrer.cache.staging import staging_sinks
 from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import (
+    PermanentImageDownloadError,
     delete_image,
     download_image,
     save_image,
@@ -41,10 +41,9 @@ from inferrer.models import (
 from inferrer.palette import palette
 from inferrer.reporting import InferenceReport
 from inferrer.source import ImagesInitialDocumentSource
-from inferrer.transformer import ImageInferenceTransformer
+from inferrer.transformer import ImageInferenceTransformer, SkipImage, build_augmented
 from ingestor.models.augmented.image import (
     AugmentedImage,
-    AugmentedImageState,
     InferredData,
 )
 from utils.argparse import add_pipeline_event_args, validate_es_mode_for_writes
@@ -56,7 +55,6 @@ from utils.elasticsearch import (
 )
 from utils.logger import ExecutionContext, setup_logging
 from utils.steps import ecs_handler
-from utils.timezone import convert_datetime_to_utc_iso
 
 logger = structlog.get_logger(__name__)
 
@@ -102,20 +100,6 @@ class InferenceFailedError(Exception):
     """Raised after every batch is written, when any image in the partition failed."""
 
 
-def _build_augmented(
-    image: InitialImage, inferred: InferredData, thumbnail_sha256: str
-) -> AugmentedImage:
-    now = datetime.now(UTC)
-    state = AugmentedImageState(
-        **dict(image.state),
-        inferred_data=inferred,
-        augmented_time=convert_datetime_to_utc_iso(now),
-        thumbnail_sha256=thumbnail_sha256,
-        inferred_time=now,
-    )
-    return AugmentedImage(**{**dict(image), "state": state})
-
-
 def _infer_in_process(image_id: str, image_bytes: bytes) -> dict:
     """Compute the data of the inferrers the manager runs itself from the downloaded image."""
     config = INFERENCE_CONFIG
@@ -134,10 +118,15 @@ def _infer_in_process(image_id: str, image_bytes: bytes) -> dict:
 def augment_image(image: InitialImage) -> AugmentedImage:
     """Download, infer, and assemble an augmented image.
 
-    Raises if the image cannot be downloaded, any inferrer fails to respond, or
-    the result would be a poisoned doc. The downloaded file is always cleaned up.
+    Raises SkipImage if the image's asset cannot be downloaded. Raises another
+    error if the download fails for a reason a retry could fix, any inferrer fails
+    to respond, or the result would be a poisoned doc. The downloaded file is
+    always cleaned up.
     """
-    image_bytes = download_image(image, REQUEST_TIMEOUT)
+    try:
+        image_bytes = download_image(image, REQUEST_TIMEOUT)
+    except PermanentImageDownloadError as e:
+        raise SkipImage(f"Asset cannot be downloaded: {e}") from e
     path = save_image(image, image_bytes, IMAGES_ROOT)
     try:
         partial: dict = {"features": [], "palette_embedding": []}
@@ -153,7 +142,7 @@ def augment_image(image: InitialImage) -> AugmentedImage:
         inferred = InferredData(**partial)
         validate_inferred(image.state.id(), inferred)
         thumbnail_sha256 = hashlib.sha256(image_bytes).hexdigest()
-        return _build_augmented(image, inferred, thumbnail_sha256)
+        return build_augmented(image, inferred, thumbnail_sha256)
     finally:
         delete_image(path, IMAGES_ROOT)
 
@@ -188,7 +177,7 @@ def handler(
         sinks.extend(staging_sinks(event, INFERENCE_CONFIG))
 
     with ThreadPoolExecutor(max_workers=IMAGE_PARALLELISM) as pool:
-        transformer = ImageInferenceTransformer(source, pool, augment_image)
+        transformer = ImageInferenceTransformer(source, augment_image, pool)
         result = transformer.stream_to_many(*sinks)[0]
 
     missing_ids = sorted(set(event.ids) - transformer.processed_ids)
@@ -199,7 +188,7 @@ def handler(
         pipeline_date=event.pipeline_date,
         processed_count=transformer.processed_count,
         augmented_count=len(result.accepted_ids) + len(result.superseded_ids),
-        download_failure_count=transformer.download_failure_count,
+        download_failure_count=transformer.skipped_count,
         failure_count=len(result.errors),
     )
     logger.info("Inference complete", **report.model_dump(exclude_none=True))

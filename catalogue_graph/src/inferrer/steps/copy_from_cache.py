@@ -14,16 +14,20 @@ from __future__ import annotations
 
 import typing
 from argparse import ArgumentParser
+from collections.abc import Mapping
+from functools import partial
 
 import structlog
 
 from core.sinks import ElasticsearchSink
 from inferrer.cache.inference_cache import InferenceCache
 from inferrer.config import ImageInferenceConfig
-from inferrer.models import CopyFromCacheEvent
+from inferrer.image_downloader import get_thumbnail_url
+from inferrer.models import CachedInference, CopyFromCacheEvent, InitialImage
 from inferrer.reporting import CopyFromCacheReport
 from inferrer.source import ImagesInitialDocumentSource
-from inferrer.transformer import CachedRows, CopyFromCacheTransformer
+from inferrer.transformer import ImageInferenceTransformer, SkipImage, build_augmented
+from ingestor.models.augmented.image import AugmentedImage
 from utils.argparse import add_pipeline_event_args, validate_es_mode_for_writes
 from utils.aws import pydantic_from_s3_json
 from utils.elasticsearch import (
@@ -38,6 +42,31 @@ logger = structlog.get_logger(__name__)
 
 class CopyFromCacheFailedError(Exception):
     """Raised after every batch is written, when any image in the partition failed."""
+
+
+class MissingCachedRowError(Exception):
+    """Raised for an image that the cache has no data for."""
+
+
+def augment_from_cache(
+    image: InitialImage, cached: Mapping[str, CachedInference]
+) -> AugmentedImage:
+    """An initial image with its cached inferred data. Raises SkipImage if the
+    image's thumbnail URL is not the one the data was inferred from."""
+    image_id = image.state.id()
+    inference = cached.get(image_id)
+    if inference is None:
+        raise MissingCachedRowError(f"Image {image_id} has no cached rows")
+    # The image changed after find work ran. The window that holds the change
+    # selects it again, as a cache miss.
+    if inference.thumbnail_url != get_thumbnail_url(image):
+        raise SkipImage(f"Thumbnail URL is not the cached {inference.thumbnail_url}")
+    return build_augmented(
+        image,
+        inference.inferred_data,
+        inference.thumbnail_sha256,
+        inference.inferred_time,
+    )
 
 
 def handler(
@@ -67,16 +96,14 @@ def handler(
     cache = InferenceCache.open(
         inference_config, use_rest_api_table, event.cache_snapshot_ids
     )
-    # A cache opened at given snapshots has both tables.
-    assert cache.features is not None and cache.image_properties is not None
-    features = CachedRows(cache.features.read_rows(event.ids))
-    image_properties = CachedRows(cache.image_properties.read_rows(event.ids))
+    cached = cache.read(event.ids)
 
     es_client = get_client("inferrer", event.pipeline_date, es_mode)
     source = ImagesInitialDocumentSource(event, es_client)
     sink = ElasticsearchSink(es_client, get_images_augmented_index_name(event))
 
-    transformer = CopyFromCacheTransformer(source, features, image_properties)
+    augment = partial(augment_from_cache, cached=cached)
+    transformer = ImageInferenceTransformer(source, augment)
     result = transformer.stream_to(sink)
 
     missing_ids = sorted(set(event.ids) - transformer.processed_ids)
@@ -87,7 +114,7 @@ def handler(
         pipeline_date=event.pipeline_date,
         processed_count=transformer.processed_count,
         copied_count=len(result.accepted_ids) + len(result.superseded_ids),
-        changed_thumbnail_count=transformer.changed_thumbnail_count,
+        changed_thumbnail_count=transformer.skipped_count,
         failure_count=len(result.errors),
     )
     logger.info("Copy from cache complete", **report.model_dump(exclude_none=True))

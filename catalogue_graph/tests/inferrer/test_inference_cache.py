@@ -166,24 +166,14 @@ def test_empty_tables_have_no_snapshot_ids(cache_tables: CacheTables) -> None:
 
 
 @pytest.mark.parametrize("missing", [FEATURES_TABLE, IMAGE_PROPERTIES_TABLE])
-def test_a_cache_whose_table_does_not_exist_is_empty(
+def test_a_cache_whose_table_does_not_exist_cannot_be_opened(
     cache_tables: CacheTables, monkeypatch: pytest.MonkeyPatch, missing: object
 ) -> None:
     cache_tables.cache("a")
+    snapshot_ids = _current_snapshot_ids(cache_tables)
     monkeypatch.setattr(missing, "get_table", _missing_table)
 
-    cache = _open()
-
-    assert cache.hits(_urls("a")) == set()
-    assert cache.snapshot_ids is None
-
-
-def test_a_cache_opened_at_snapshots_fails_when_a_table_does_not_exist(
-    cache_tables: CacheTables, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cache_tables.cache("a")
-    snapshot_ids = _current_snapshot_ids(cache_tables)
-    monkeypatch.setattr(FEATURES_TABLE, "get_table", _missing_table)
-
+    with pytest.raises(NoSuchTableError):
+        _open()
     with pytest.raises(NoSuchTableError):
         _open(snapshot_ids)

@@ -183,19 +183,21 @@ def test_the_hash_and_inferred_time_are_those_of_the_row_inferred_last(
     assert state["inferredTime"] == expected
 
 
-@pytest.mark.parametrize("table_name", ["features", "image_properties"])
+OLD_THUMBNAIL_URL = "https://iiif.test/image/old/default.jpg"
+
+
 def test_an_image_whose_thumbnail_url_is_not_the_cached_one_is_skipped(
-    cache_tables: CacheTables, table_name: str
+    cache_tables: CacheTables,
 ) -> None:
     _seed_initial_images("imgA", "imgB")
     cache_tables.cache("imgA")
-    rows = {
-        "features": features_cache_row("imgB"),
-        "image_properties": image_properties_cache_row("imgB"),
-    }
-    rows[table_name]["thumbnail_url"] = "https://iiif.test/image/old/default.jpg"
-    append_cache_rows(cache_tables.features, rows["features"])
-    append_cache_rows(cache_tables.image_properties, rows["image_properties"])
+    append_cache_rows(
+        cache_tables.features, features_cache_row("imgB", OLD_THUMBNAIL_URL)
+    )
+    append_cache_rows(
+        cache_tables.image_properties,
+        image_properties_cache_row("imgB", OLD_THUMBNAIL_URL),
+    )
 
     report = _copy(_event(cache_tables, "imgA", "imgB"))
 
@@ -205,6 +207,22 @@ def test_an_image_whose_thumbnail_url_is_not_the_cached_one_is_skipped(
     assert report.changed_thumbnail_count == 1
     assert report.failure_count == 0
     assert _reported("changed_thumbnail_count") == 1
+
+
+def test_the_step_fails_when_the_rows_of_an_image_are_for_different_thumbnail_urls(
+    cache_tables: CacheTables,
+) -> None:
+    _seed_initial_images("imgA")
+    append_cache_rows(cache_tables.features, features_cache_row("imgA"))
+    append_cache_rows(
+        cache_tables.image_properties,
+        image_properties_cache_row("imgA", OLD_THUMBNAIL_URL),
+    )
+
+    with pytest.raises(CopyFromCacheFailedError, match="imgA has no cached rows"):
+        _copy(_event(cache_tables, "imgA"))
+
+    assert _indexed() == {}
 
 
 @pytest.mark.parametrize("table_name", ["features", "image_properties"])

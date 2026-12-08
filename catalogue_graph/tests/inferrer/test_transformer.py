@@ -12,11 +12,14 @@ from core.sinks import WriteResult
 from core.source import BaseSource
 from core.transformer import SinkResult
 from inferrer.image_downloader import (
-    PermanentImageDownloadError,
     TransientImageDownloadError,
 )
 from inferrer.models import InitialImage
-from inferrer.transformer import ImageInferenceTransformer, augmented_document
+from inferrer.transformer import (
+    ImageInferenceTransformer,
+    SkipImage,
+    augmented_document,
+)
 from ingestor.models.augmented.image import AugmentedImage
 from tests.inferrer.factories import (
     info_json_url,
@@ -68,7 +71,7 @@ def _run(
     sink = _BatchSink()
     with ThreadPoolExecutor(max_workers=4) as pool:
         transformer = ImageInferenceTransformer(
-            _ListSource(documents), pool, _augment(failures or {})
+            _ListSource(documents), _augment(failures or {}), pool
         )
         result = transformer.stream_to(sink)
     return transformer, sink, result
@@ -116,21 +119,32 @@ class TestOutcomes:
         assert result.accepted_ids == image_ids
         assert result.errors == []
         assert transformer.processed_count == 5
-        assert transformer.download_failure_count == 0
+        assert transformer.skipped_count == 0
 
-    def test_an_image_whose_asset_cannot_be_downloaded_is_skipped_and_counted(
+    def test_an_image_whose_augmentation_raises_skip_image_is_skipped_and_counted(
         self,
     ) -> None:
-        failures: dict[str, Exception] = {
-            "gone": PermanentImageDownloadError("status 404")
-        }
+        failures: dict[str, Exception] = {"gone": SkipImage("status 404")}
 
         transformer, sink, result = _run(_documents("a", "gone", "b"), failures)
 
         assert sink.batches == [["a", "b"]]
         assert result.errors == []
-        assert transformer.download_failure_count == 1
+        assert transformer.skipped_count == 1
         assert transformer.processed_count == 3
+
+    def test_without_a_pool_the_outcomes_are_the_same(self) -> None:
+        failures = {"gone": SkipImage("status 404"), "bad": ValueError("poisoned")}
+        source = _ListSource(_documents("a", "gone", "bad", "b"))
+        sink = _BatchSink()
+
+        transformer = ImageInferenceTransformer(source, _augment(failures))
+        result = transformer.stream_to(sink)
+
+        assert sink.batches == [["a", "b"]]
+        assert [error.row_id for error in result.errors] == ["bad"]
+        assert transformer.skipped_count == 1
+        assert transformer.processed_count == 4
 
     @pytest.mark.parametrize(
         "failure",
@@ -149,7 +163,7 @@ class TestOutcomes:
         assert [(e.row_id, e.stage, e.detail) for e in result.errors] == [
             ("bad", "augment", str(failure))
         ]
-        assert transformer.download_failure_count == 0
+        assert transformer.skipped_count == 0
         assert transformer.processed_count == 3
 
     def test_an_image_whose_modified_time_cannot_be_read_is_an_error(self) -> None:
@@ -162,7 +176,7 @@ class TestOutcomes:
         sink = _BatchSink()
         with ThreadPoolExecutor(max_workers=4) as pool:
             transformer = ImageInferenceTransformer(
-                _ListSource(_documents("a", "bad", "b")), pool, augment
+                _ListSource(_documents("a", "bad", "b")), augment, pool
             )
             result = transformer.stream_to(sink)
 
@@ -189,15 +203,15 @@ class TestOutcomes:
         sink = _BatchSink()
         with ThreadPoolExecutor(max_workers=2) as pool:
             source = _ListSource(_documents("a", "b"))
-            result = ImageInferenceTransformer(source, pool, augment).stream_to(sink)
+            result = ImageInferenceTransformer(source, augment, pool).stream_to(sink)
 
         assert result.errors == []
         assert sink.batches == [["a", "b"]]
 
     def test_every_image_is_accounted_for(self) -> None:
         failures: dict[str, Exception] = {
-            "gone1": PermanentImageDownloadError("status 404"),
-            "gone2": PermanentImageDownloadError("empty body"),
+            "gone1": SkipImage("status 404"),
+            "gone2": SkipImage("empty body"),
             "bad": ValueError("poisoned"),
         }
         image_ids = ["a", "gone1", "b", "bad", "gone2", "c"]
@@ -206,7 +220,7 @@ class TestOutcomes:
 
         assert transformer.processed_count == 6
         assert result.accepted_ids == ["a", "b", "c"]
-        assert transformer.download_failure_count == 2
+        assert transformer.skipped_count == 2
         assert [e.row_id for e in result.errors] == ["bad"]
 
 
@@ -223,7 +237,7 @@ class TestBatches:
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             source = _ListSource(_documents("a", "b", "c", "d", "e"))
-            ImageInferenceTransformer(source, pool, augment).stream_to(sink)
+            ImageInferenceTransformer(source, augment, pool).stream_to(sink)
 
         assert sink.batches == [["a", "b"], ["c", "d"], ["e"]]
         assert written_before == {"a": 0, "b": 0, "c": 1, "d": 1, "e": 2}
@@ -254,7 +268,7 @@ class TestBatches:
     def test_a_batch_in_which_every_image_fails_writes_no_documents(self) -> None:
         failures: dict[str, Exception] = {
             "bad1": ValueError("poisoned"),
-            "bad2": PermanentImageDownloadError("status 404"),
+            "bad2": SkipImage("status 404"),
         }
 
         transformer, sink, result = _run(_documents("bad1", "bad2", "a"), failures)
@@ -262,7 +276,7 @@ class TestBatches:
         assert sink.batches == [[], ["a"]]
         assert result.accepted_ids == ["a"]
         assert [e.row_id for e in result.errors] == ["bad1"]
-        assert transformer.download_failure_count == 1
+        assert transformer.skipped_count == 1
 
 
 def test_inference_batches_hold_fifty_images() -> None:
