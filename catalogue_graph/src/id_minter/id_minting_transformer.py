@@ -1,4 +1,4 @@
-"""IdMintingTransformer: fetch works from ES, embed canonical IDs, index downstream."""
+"""IdMintingTransformer: fetch works from ES and embed canonical IDs."""
 
 from __future__ import annotations
 
@@ -36,16 +36,16 @@ class _PendingWork:
 
 
 def document_version(raw_doc: dict) -> int:
-    """Guards index writes on source time, so an overlapping run cannot overwrite a newer copy."""
+    """Versions a work on source time, so readers of the table pick its newest copy."""
     return version_from_modified_time(raw_doc["state"]["sourceModifiedTime"])
 
 
 class IdMintingTransformer(BatchTransformer):
-    """Fetches work documents, embeds canonical IDs via an IdResolver, and indexes them.
+    """Fetches work documents and embeds canonical IDs via an IdResolver.
 
     Uses ``IdMintingSource`` to fetch documents from the works-source index
     based on requested mode (IDs, window, or full), runs each through the
-    embedder to mint and embed canonical IDs, and writes to the target index.
+    embedder to mint and embed canonical IDs.
 
     Mint requests across multiple works are batched into a single
     ``resolver.mint_ids`` call (one DB transaction) per ``mint_batch_size``

@@ -6,12 +6,16 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 from unittest.mock import patch
+from uuid import uuid1
 
 import pymysql
 import pymysql.cursors
 import pytest
+from pyiceberg.table import Table as IcebergTable
 
+from adapters.utils.iceberg import LocalIcebergTableConfig, get_local_table
 from id_minter.models.identifier import SourceIdentifierKey
+from id_minter.schemata import WORKS_IDENTIFIED_ICEBERG_SCHEMA
 
 CATALOGUE_GRAPH_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -112,7 +116,7 @@ def open_second_connection() -> pymysql.connections.Connection:
 
 
 # ---------------------------------------------------------------------------
-# Integration test helpers: ES mock + transformer source stubbing
+# Integration test helpers: ES mock, transformer source stubbing, Iceberg table
 # ---------------------------------------------------------------------------
 
 
@@ -135,6 +139,7 @@ def make_work_doc(
 ) -> dict:
     si = source_identifier or make_source_identifier()
     doc: dict[str, Any] = {
+        "type": "Visible",
         "state": {
             "sourceIdentifier": si,
             "sourceModifiedTime": source_modified_time,
@@ -177,6 +182,21 @@ def mock_es() -> Generator[None]:
         return_value=MockElasticsearchClient({}, ""),
     ):
         yield
+
+
+@pytest.fixture
+def works_identified_table() -> Generator[IcebergTable]:
+    config = LocalIcebergTableConfig(
+        table_name=f"works_identified_{uuid1().hex}",
+        namespace="test",
+        db_name="test_catalog",
+        iceberg_schema=WORKS_IDENTIFIED_ICEBERG_SCHEMA,
+    )
+    table = get_local_table(config)
+    try:
+        yield table
+    finally:
+        table.catalog.drop_table(f"test.{config.table_name}")
 
 
 # ---------------------------------------------------------------------------

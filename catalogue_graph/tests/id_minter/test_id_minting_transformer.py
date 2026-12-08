@@ -4,26 +4,21 @@ from __future__ import annotations
 
 import json
 from collections.abc import Generator
-from typing import Any, cast
-from uuid import uuid1
+from typing import Any
 
 import pytest
-from elasticsearch import Elasticsearch
 from pyiceberg.table import Table as IcebergTable
 
-from adapters.utils.iceberg import LocalIcebergTableConfig, get_local_table
-from core.document import Document
-from core.sinks import ElasticsearchSink, IcebergSink
-from core.transformer import SinkResult
+from core.sinks import IcebergSink
 from id_minter.id_minting_source import IdMintingSource
 from id_minter.id_minting_transformer import (
     IdMintingTransformer,
     document_version,
 )
 from id_minter.models.identifier import SourceIdentifierKey
-from id_minter.schemata import WORKS_IDENTIFIED_ICEBERG_SCHEMA, works_identified_row
+from id_minter.schemata import works_identified_row
 from models.pipeline.identifier import SourceIdentifier
-from tests.mocks import ListSink, MockElasticsearchClient
+from tests.mocks import ListSink
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -316,8 +311,8 @@ class TestDocumentIdentity:
 # ---------------------------------------------------------------------------
 
 
-class TestStreamToIndex:
-    def test_indexes_transformed_documents(self) -> None:
+class TestStreamTo:
+    def test_writes_transformed_documents(self) -> None:
         si = _make_source_identifier()
         doc = _make_work_doc(si)
 
@@ -329,171 +324,19 @@ class TestStreamToIndex:
             }
         )
 
-        MockElasticsearchClient.reset_mocks()
-        es_client = cast(Elasticsearch, MockElasticsearchClient({}, ""))
         transformer = IdMintingTransformer(
             minting_source=_StubSource([doc]),
             resolver=resolver,
         )
+        sink = ListSink()
 
-        result = transformer.stream_to(
-            ElasticsearchSink(es_client, "works-identified-dev")
-        )
+        result = transformer.stream_to(sink)
 
-        assert len(MockElasticsearchClient.inputs) == 1
-        indexed = MockElasticsearchClient.inputs[0]
-        assert indexed["_index"] == "works-identified-dev"
-        assert indexed["_id"] == "abcd1234"
-        assert indexed["_source"]["state"]["canonicalId"] == "abcd1234"
-        assert indexed["_version"] == 1727206010000  # 2024-09-24T19:26:50Z
-        assert indexed["_version_type"] == "external_gte"
+        (written,) = sink.documents
+        assert written.target_id == "abcd1234"
+        assert written.body["state"]["canonicalId"] == "abcd1234"
+        assert written.version == 1727206010000  # 2024-09-24T19:26:50Z
         assert not result.errors
-        assert result.accepted_ids == ["abcd1234"]
-        assert result.superseded_ids == []
-
-    def test_tracks_indexing_errors(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        si = _make_source_identifier()
-        doc = _make_work_doc(si)
-
-        resolver = FakeResolver(
-            ids={
-                SourceIdentifierKey(
-                    "Work", "sierra-system-number", "b1000001"
-                ): "abcd1234"
-            }
-        )
-
-        def fake_bulk(
-            client: Any,
-            actions: Any,
-            raise_on_error: bool = True,
-            stats_only: bool = False,
-        ) -> tuple[int, list]:
-            actions_list = list(actions)
-            return len(actions_list), [
-                {
-                    "index": {
-                        "_id": "abcd1234",
-                        "status": 400,
-                        "error": {"type": "mapper_parsing_exception"},
-                    }
-                }
-            ]
-
-        monkeypatch.setattr("elasticsearch.helpers.bulk", fake_bulk)
-
-        MockElasticsearchClient.reset_mocks()
-        es_client = cast(Elasticsearch, MockElasticsearchClient({}, ""))
-        transformer = IdMintingTransformer(
-            minting_source=_StubSource([doc]),
-            resolver=resolver,
-        )
-
-        result = transformer.stream_to(
-            ElasticsearchSink(es_client, "works-identified-dev")
-        )
-
-        assert len(result.errors) == 1
-        assert result.errors[0].stage == "index"
-        assert "mapper_parsing_exception" in result.errors[0].detail
-
-    def test_version_conflict_is_superseded_not_failed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A newer copy already in the index is not an error and is not re-notified."""
-        docs = [
-            _make_work_doc(_make_source_identifier(value="b1000001")),
-            _make_work_doc(_make_source_identifier(value="b1000002")),
-        ]
-        resolver = FakeResolver(
-            ids={
-                SourceIdentifierKey(
-                    "Work", "sierra-system-number", "b1000001"
-                ): "stale001",
-                SourceIdentifierKey(
-                    "Work", "sierra-system-number", "b1000002"
-                ): "fresh002",
-            }
-        )
-
-        def fake_bulk(
-            client: Any,
-            actions: Any,
-            raise_on_error: bool = True,
-            stats_only: bool = False,
-        ) -> tuple[int, list]:
-            actions_list = list(actions)
-            return len(actions_list) - 1, [
-                {
-                    "index": {
-                        "_id": "stale001",
-                        "status": 409,
-                        "error": {
-                            "type": "version_conflict_engine_exception",
-                            "reason": "current version [1727206010001] is higher",
-                        },
-                    }
-                }
-            ]
-
-        monkeypatch.setattr("elasticsearch.helpers.bulk", fake_bulk)
-
-        MockElasticsearchClient.reset_mocks()
-        es_client = cast(Elasticsearch, MockElasticsearchClient({}, ""))
-        transformer = IdMintingTransformer(
-            minting_source=_StubSource(docs),
-            resolver=resolver,
-        )
-
-        result = transformer.stream_to(
-            ElasticsearchSink(es_client, "works-identified-dev")
-        )
-
-        assert result.errors == []
-        assert result.accepted_ids == ["fresh002"]
-        assert result.superseded_ids == ["stale001"]
-
-    def test_superseded_ids_reset_between_runs(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        doc = _make_work_doc()
-        resolver = FakeResolver(
-            ids={
-                SourceIdentifierKey(
-                    "Work", "sierra-system-number", "b1000001"
-                ): "abcd1234"
-            }
-        )
-        conflict = {
-            "index": {
-                "_id": "abcd1234",
-                "status": 409,
-                "error": {"type": "version_conflict_engine_exception"},
-            }
-        }
-        responses = [[conflict], []]
-
-        def fake_bulk(client: Any, actions: Any, **kwargs: Any) -> tuple[int, list]:
-            n = len(list(actions))
-            errors = responses.pop(0)
-            return n - len(errors), errors
-
-        monkeypatch.setattr("elasticsearch.helpers.bulk", fake_bulk)
-        es_client = cast(Elasticsearch, MockElasticsearchClient({}, ""))
-        transformer = IdMintingTransformer(
-            minting_source=_StubSource([doc]), resolver=resolver
-        )
-
-        result = transformer.stream_to(
-            ElasticsearchSink(es_client, "works-identified-dev")
-        )
-        assert result.superseded_ids == ["abcd1234"]
-        assert result.accepted_ids == []
-
-        result = transformer.stream_to(
-            ElasticsearchSink(es_client, "works-identified-dev")
-        )
-        assert result.superseded_ids == []
         assert result.accepted_ids == ["abcd1234"]
 
 
@@ -576,42 +419,15 @@ class TestDocumentVersion:
                 ): "good0002",
             }
         )
-        MockElasticsearchClient.reset_mocks()
-        es_client = cast(Elasticsearch, MockElasticsearchClient({}, ""))
         transformer = IdMintingTransformer(
             minting_source=_StubSource([bad, good]), resolver=resolver
         )
 
-        result = transformer.stream_to(
-            ElasticsearchSink(es_client, "works-identified-dev")
-        )
+        result = transformer.stream_to(ListSink())
 
         assert result.accepted_ids == ["good0002"]
         assert [e.stage for e in result.errors] == ["version"]
         assert result.errors[0].row_id == "Work[sierra-system-number/b1000001]"
-
-    def test_bulk_actions_carry_the_guard(self) -> None:
-        record = {
-            "state": {
-                "canonicalId": "abcd1234",
-                "sourceModifiedTime": "2019-09-13T08:49:23.967Z",
-            }
-        }
-        document = Document(
-            source_id="row",
-            target_id="abcd1234",
-            body=record,
-            version=document_version(record),
-        )
-        MockElasticsearchClient.reset_mocks()
-        sink = ElasticsearchSink(
-            cast(Elasticsearch, MockElasticsearchClient({}, "")), "works-identified-dev"
-        )
-        sink.write([document])
-        (action,) = MockElasticsearchClient.inputs
-        assert action["_id"] == "abcd1234"
-        assert action["_version"] == 1568364563967
-        assert action["_version_type"] == "external_gte"
 
 
 # ---------------------------------------------------------------------------
@@ -871,23 +687,8 @@ class TestBatchedMinting:
 
 
 # ---------------------------------------------------------------------------
-# Tests: parallel append-only Iceberg writes
+# Tests: Iceberg writes
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def works_identified_table() -> Generator[IcebergTable]:
-    config = LocalIcebergTableConfig(
-        table_name=f"works_identified_{uuid1().hex}",
-        namespace="test",
-        db_name="test_catalog",
-        iceberg_schema=WORKS_IDENTIFIED_ICEBERG_SCHEMA,
-    )
-    table = get_local_table(config)
-    try:
-        yield table
-    finally:
-        table.catalog.drop_table(f"test.{config.table_name}")
 
 
 def _make_identified_source_doc(value: str) -> dict:
@@ -906,37 +707,27 @@ def _resolver_for(values_to_ids: dict[str, str]) -> FakeResolver:
     )
 
 
-def _stream_with_iceberg(
-    transformer: IdMintingTransformer, es_client: Elasticsearch, table: IcebergTable
-) -> tuple[SinkResult, SinkResult]:
-    """Index into Elasticsearch and append to the Iceberg table; returns both results."""
-    index_result, iceberg_result = transformer.stream_to_many(
-        ElasticsearchSink(es_client, "works-identified-dev"),
-        IcebergSink(table, works_identified_row),
-    )
-    return index_result, iceberg_result
-
-
 class TestIcebergWrites:
-    def test_appends_indexed_documents(
+    def test_appends_minted_documents(
         self, works_identified_table: IcebergTable
     ) -> None:
         docs = [_make_identified_source_doc(f"b100000{i}") for i in (1, 2)]
 
-        MockElasticsearchClient.reset_mocks()
-        es_client = cast(Elasticsearch, MockElasticsearchClient({}, ""))
         transformer = IdMintingTransformer(
             minting_source=_StubSource(docs),
             resolver=_resolver_for({"b1000001": "aaaa0001", "b1000002": "aaaa0002"}),
         )
 
-        _stream_with_iceberg(transformer, es_client, works_identified_table)
+        result = transformer.stream_to(
+            IcebergSink(works_identified_table, works_identified_row)
+        )
 
+        assert sorted(result.accepted_ids) == ["aaaa0001", "aaaa0002"]
         rows = sorted(
             works_identified_table.scan().to_arrow().to_pylist(), key=lambda r: r["id"]
         )
         assert [r["id"] for r in rows] == ["aaaa0001", "aaaa0002"]
-        # The index guard version (source time in ms), not the body's own version.
+        # The source time in ms, not the body's own version.
         assert rows[0]["version"] == 1727206010000
         assert rows[0]["type"] == "Visible"
         assert rows[0]["source_identifier_type"] == "sierra-system-number"
@@ -944,65 +735,6 @@ class TestIcebergWrites:
         assert rows[0]["merge_candidate_ids"] == []
         assert json.loads(rows[0]["content"])["state"]["canonicalId"] == "aaaa0001"
         assert rows[0]["last_modified"] is not None
-
-    def test_writes_every_document_whatever_the_index_decides(
-        self, works_identified_table: IcebergTable, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Superseded and failed documents still reach the table; readers resolve versions."""
-        docs = [_make_identified_source_doc(f"b100000{i}") for i in (1, 2, 3)]
-
-        def fake_bulk(
-            client: Any,
-            actions: Any,
-            raise_on_error: bool = True,
-            stats_only: bool = False,
-        ) -> tuple[int, list]:
-            actions_list = list(actions)
-            return len(actions_list) - 2, [
-                {
-                    "index": {
-                        "_id": "stale001",
-                        "status": 409,
-                        "error": {"type": "version_conflict_engine_exception"},
-                    }
-                },
-                {
-                    "index": {
-                        "_id": "broke002",
-                        "status": 500,
-                        "error": {"type": "mapper_parsing_exception"},
-                    }
-                },
-            ]
-
-        monkeypatch.setattr("elasticsearch.helpers.bulk", fake_bulk)
-
-        MockElasticsearchClient.reset_mocks()
-        es_client = cast(Elasticsearch, MockElasticsearchClient({}, ""))
-        transformer = IdMintingTransformer(
-            minting_source=_StubSource(docs),
-            resolver=_resolver_for(
-                {"b1000001": "stale001", "b1000002": "broke002", "b1000003": "fine0003"}
-            ),
-        )
-
-        result, iceberg_result = _stream_with_iceberg(
-            transformer, es_client, works_identified_table
-        )
-
-        rows = works_identified_table.scan().to_arrow().to_pylist()
-        assert sorted(r["id"] for r in rows) == ["broke002", "fine0003", "stale001"]
-        assert result.accepted_ids == ["fine0003"]
-        assert result.superseded_ids == ["stale001"]
-        assert [e.row_id for e in result.errors] == [
-            "Work[sierra-system-number/b1000002]"
-        ]
-        assert sorted(iceberg_result.accepted_ids) == [
-            "broke002",
-            "fine0003",
-            "stale001",
-        ]
-        assert iceberg_result.failed_ids == []
 
     def test_iceberg_failure_fails_the_run(
         self, works_identified_table: IcebergTable, monkeypatch: pytest.MonkeyPatch
@@ -1012,14 +744,14 @@ class TestIcebergWrites:
 
         monkeypatch.setattr(works_identified_table, "append", broken_append)
 
-        MockElasticsearchClient.reset_mocks()
-        es_client = cast(Elasticsearch, MockElasticsearchClient({}, ""))
         transformer = IdMintingTransformer(
             minting_source=_StubSource([_make_identified_source_doc("b1000001")]),
             resolver=_resolver_for({"b1000001": "aaaa0001"}),
         )
 
         with pytest.raises(RuntimeError, match="catalog unreachable"):
-            _stream_with_iceberg(transformer, es_client, works_identified_table)
+            transformer.stream_to(
+                IcebergSink(works_identified_table, works_identified_row)
+            )
 
         assert works_identified_table.scan().to_arrow().num_rows == 0

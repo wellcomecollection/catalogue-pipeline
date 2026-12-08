@@ -1,15 +1,17 @@
-"""Tests for the sink that writes each batch to a Parquet file in S3."""
+"""Tests for the Elasticsearch sink and the sink that writes Parquet files to S3."""
 
 from datetime import UTC, datetime
+from typing import cast
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from elasticsearch import Elasticsearch
 from freezegun import freeze_time
 
 from core.document import Document
-from core.sinks import S3ParquetSink
-from tests.mocks import MockSmartOpen
+from core.sinks import ElasticsearchSink, S3ParquetSink
+from tests.mocks import MockElasticsearchClient, MockSmartOpen
 
 PREFIX = "s3://test-bucket/staged/rows"
 FIELDS: list[tuple[str, pa.DataType]] = [
@@ -109,3 +111,51 @@ class TestS3ParquetSink:
 
         with pytest.raises(OSError, match="access denied"):
             _sink().write([_document("a")])
+
+
+def _bulk_error(document_id: str, status: int, error_type: str) -> dict:
+    return {
+        "index": {"_id": document_id, "status": status, "error": {"type": error_type}}
+    }
+
+
+class TestElasticsearchSink:
+    def _sink(self) -> ElasticsearchSink:
+        return ElasticsearchSink(
+            cast(Elasticsearch, MockElasticsearchClient({}, "")), "test-index"
+        )
+
+    def test_a_versioned_document_is_written_with_the_version_guard(self) -> None:
+        document = Document(
+            source_id="row", target_id="abcd1234", body={"size": 1}, version=5
+        )
+
+        result = self._sink().write([document])
+
+        (action,) = MockElasticsearchClient.inputs
+        assert action["_index"] == "test-index"
+        assert action["_id"] == "abcd1234"
+        assert action["_source"] == {"size": 1}
+        assert action["_version"] == 5
+        assert action["_version_type"] == "external_gte"
+        assert result.accepted == [document]
+
+    def test_an_unversioned_document_is_written_without_the_guard(self) -> None:
+        self._sink().write([_document("abcd1234")])
+
+        (action,) = MockElasticsearchClient.inputs
+        assert "_version" not in action
+        assert "_version_type" not in action
+
+    def test_a_version_conflict_is_superseded_and_other_errors_fail(self) -> None:
+        stale, broken, fine = _document("stale"), _document("broken"), _document("fine")
+        MockElasticsearchClient.bulk_errors = [
+            _bulk_error("stale", 409, "version_conflict_engine_exception"),
+            _bulk_error("broken", 400, "mapper_parsing_exception"),
+        ]
+
+        result = self._sink().write([stale, broken, fine])
+
+        assert result.accepted == [fine]
+        assert result.superseded == [stale]
+        assert [document for document, _ in result.failed] == [broken]

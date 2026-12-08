@@ -35,20 +35,9 @@ IDENTIFIERS_TABLE_NAME = os.getenv("IDENTIFIERS_TABLE_NAME", "identifiers")
 CANONICAL_IDS_TABLE_NAME = os.getenv("CANONICAL_IDS_TABLE_NAME", "canonical_ids")
 
 # ---------------------------------------------------------------------------
-# Elasticsearch indices
+# Elasticsearch source index
 # ---------------------------------------------------------------------------
 ES_SOURCE_INDEX_PREFIX = os.getenv("ES_SOURCE_INDEX_PREFIX", "works-source")
-ES_TARGET_INDEX_PREFIX = os.getenv("ES_TARGET_INDEX_PREFIX", "works-identified")
-
-# ---------------------------------------------------------------------------
-# Downstream notification target
-# ---------------------------------------------------------------------------
-DOWNSTREAM_SNS_TOPIC_ARN = os.getenv("DOWNSTREAM_SNS_TOPIC_ARN")
-
-# ---------------------------------------------------------------------------
-# Write works to the works_identified Iceberg table, alongside Elasticsearch.
-# ---------------------------------------------------------------------------
-ENABLE_ICEBERG_WRITES = os.getenv("ENABLE_ICEBERG_WRITES", "false").lower() == "true"
 
 # ---------------------------------------------------------------------------
 # S3 manifest output
@@ -67,7 +56,6 @@ RDS_REGION = os.getenv("RDS_REGION", "eu-west-1")
 # ---------------------------------------------------------------------------
 PIPELINE_DATE = os.getenv("PIPELINE_DATE", "dev")
 ES_SOURCE_INDEX_DATE_SUFFIX = os.getenv("ES_SOURCE_INDEX_DATE_SUFFIX")
-ES_TARGET_INDEX_DATE_SUFFIX = os.getenv("ES_TARGET_INDEX_DATE_SUFFIX")
 APPLY_MIGRATIONS = os.getenv("APPLY_MIGRATIONS", "false").lower() in (
     "true",
     "1",
@@ -102,12 +90,8 @@ class DBConfig(BaseModel):
 class IdMinterConfig(DBConfig):
     db_table: str = IDENTIFIERS_TABLE_NAME
     source_index_prefix: str = ES_SOURCE_INDEX_PREFIX
-    target_index_prefix: str = ES_TARGET_INDEX_PREFIX
-    downstream_sns_topic_arn: str | None = DOWNSTREAM_SNS_TOPIC_ARN
-    enable_iceberg_writes: bool = ENABLE_ICEBERG_WRITES
     pipeline_date: str = PIPELINE_DATE
     source_index_date_suffix: str | None = ES_SOURCE_INDEX_DATE_SUFFIX
-    target_index_date_suffix: str | None = ES_TARGET_INDEX_DATE_SUFFIX
     rds_cluster_id: str = RDS_CLUSTER_ID
     rds_region: str = RDS_REGION
     s3_bucket: str = S3_BUCKET
@@ -117,11 +101,6 @@ class IdMinterConfig(DBConfig):
     def source_index_name(self) -> str:
         date = self.source_index_date_suffix or self.pipeline_date
         return f"{self.source_index_prefix}-{date}"
-
-    @property
-    def target_index_name(self) -> str:
-        date = self.target_index_date_suffix or self.pipeline_date
-        return f"{self.target_index_prefix}-{date}"
 
 
 # Default id_minter config instance, built from environment variables.

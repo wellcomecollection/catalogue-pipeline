@@ -55,7 +55,7 @@ WORKS_IDENTIFIED_CURRENT_ROW_ORDER = ("version", "last_modified")
 
 
 def works_identified_row(document: Document, last_modified: datetime) -> dict:
-    """A table row for one identified work, versioned like its index write."""
+    """A table row for one identified work."""
     body = document.body
     state = body["state"]
     return {

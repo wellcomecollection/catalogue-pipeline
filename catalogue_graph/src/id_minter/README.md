@@ -7,7 +7,7 @@ Python port of the Scala id_minter service. Assigns stable canonical identifiers
 ```
 src/id_minter/
 ├── __init__.py
-├── config.py                  # Runtime configuration (RDS, ES, SNS)
+├── config.py                  # Runtime configuration (RDS, ES)
 ├── database.py                # pymysql connection + yoyo migration runner
 ├── migrations/                # SQL schema migrations
 │   ├── 0001_create_identifiers_schema.sql
@@ -102,16 +102,16 @@ uv run python -m id_minter.steps.id_minter \
     --apply-migrations
 ```
 
-##### Writing to the public Elasticsearch cluster
+##### Writing to a pipeline's Iceberg table
 
-By default the CLI reads from the public ES cluster and writes to a local one.
-To write to the public identified index instead:
+By default the CLI reads from the public ES cluster and appends to the local
+`works_identified` Iceberg table. To append to a pipeline's table in S3 Tables instead:
 
 ```bash
-uv run python -m id_minter.steps.id_minter \
+WORKS_IDENTIFIED_TABLE_NAME=works_identified_2026_09_30 uv run python -m id_minter.steps.id_minter \
     --source-identifiers 'Work[sierra-system-number/b1000001]' \
     --pipeline-date 2026-09-30 \
-    --target-es-mode public
+    --iceberg-table-mode rest
 ```
 
 ##### CLI flags
@@ -124,12 +124,10 @@ uv run python -m id_minter.steps.id_minter \
 | `--job-id` | Optional job ID — defaults to the current timestamp. |
 | `--resolver` | ID resolver backend: `local` (pymysql to local MySQL) or `data-api` (AWS RDS Data API, default). |
 | `--source-index-prefix` | Override the upstream ES index name prefix. |
-| `--target-index-prefix` | Override the downstream ES index name prefix. |
 | `--source-es-mode` | Elasticsearch mode for reading source documents: `public` (default), `private`, or `local`. |
-| `--target-es-mode` | Elasticsearch mode for writing indexed documents: `local` (default), `public`, or `private`. |
-| `--pipeline-date` | Override the pipeline date (used for ES secrets and as default for index suffixes). Defaults to `dev`. |
+| `--iceberg-table-mode` | Catalog of the `works_identified` Iceberg table: `local` (default) or `rest` (S3 Tables). |
+| `--pipeline-date` | Override the pipeline date (used for ES secrets and as default for the source index suffix). Defaults to `dev`. |
 | `--source-index-date-suffix` | Override the date suffix for the source index. Defaults to `--pipeline-date`. |
-| `--target-index-date-suffix` | Override the date suffix for the target index. Defaults to `--pipeline-date`. |
 | `--apply-migrations` | Apply database schema migrations on startup. Only needed on first run or after adding new migrations. |
 | `--dry-run` | Log the resolved configuration and exit without running. |
 
@@ -219,9 +217,7 @@ mistyped invoke cannot fall through to a full-index mint):
 
 Supplying both `sourceIdentifiers` and a time window is invalid.
 
-Documents are written to `works-identified` with `external_gte` versioning on `sourceModifiedTime`, so a run carrying an older copy of a work cannot overwrite a newer one written by an overlapping run. A write rejected this way is counted as `superseded` in the report rather than failed, and the work is still sent on to the matcher, which reads the newer copy. Re-driving a work at an unchanged source time is accepted.
-
-With `ENABLE_ICEBERG_WRITES=true` (locally `--enable-iceberg-writes`), every minted document is also appended to the `works_identified` Iceberg table defined in `id_minter/schemata.py`, one row per write, whether or not the index accepted it. The table is never updated in place: each row's `version` is the one the index write was guarded on (`sourceModifiedTime` in milliseconds), so a reader takes the row with the highest `version`, then the latest `last_modified`. Table name, namespace and S3 Tables bucket come from the `WORKS_IDENTIFIED_*` and `S3_TABLES_BUCKET` variables read in `id_minter/iceberg.py`; the table is created on first use. If the table can't be loaded or created, or an append fails, the run fails. A commit that loses to another writer, or that fails with a catalog error (500, 502, 503 or 504), is retried against the new snapshot for up to two minutes.
+Every minted document is appended to the `works_identified` Iceberg table defined in `id_minter/schemata.py`, one row per write. The table is never updated in place. Each row's `version` is the work's `sourceModifiedTime` in milliseconds, so a reader takes the row with the highest `version`, then the latest `last_modified`, and a run carrying an older copy of a work cannot replace a newer one. Table name, namespace and S3 Tables bucket come from the `WORKS_IDENTIFIED_*` and `S3_TABLES_BUCKET` variables read in `id_minter/iceberg.py`, and the table is created on first use. If the table can't be loaded or created, or an append fails, the run fails. A commit that loses to another writer, or that fails with a catalog error (500, 502, 503 or 504), is retried against the new snapshot for up to two minutes.
 
 ### works_identified pruner
 
@@ -267,9 +263,7 @@ All settings are sourced from environment variables with sensible defaults for l
 | `IDENTIFIERS_DATABASE` | `identifiers` | Database name |
 | `APPLY_MIGRATIONS` | `false` | Apply yoyo migrations on startup |
 | `ES_SOURCE_INDEX_PREFIX` | `works-source` | Upstream ES index prefix |
-| `ES_TARGET_INDEX_PREFIX` | `works-identified` | Downstream ES index prefix |
 | `ES_SOURCE_INDEX_DATE_SUFFIX` | _(unset — uses `PIPELINE_DATE`)_ | Date suffix for the source index |
-| `ES_TARGET_INDEX_DATE_SUFFIX` | _(unset — uses `PIPELINE_DATE`)_ | Date suffix for the target index |
 
 ### Database credentials
 

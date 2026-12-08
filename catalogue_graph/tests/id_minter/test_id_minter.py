@@ -1,7 +1,8 @@
 """Integration tests for the id_minter step.
 
 These tests exercise the full execute() / handler() path with a database
-connection (via Docker Compose MySQL), while mocking Elasticsearch reads/writes.
+connection (via Docker Compose MySQL) and a local Iceberg table, while mocking
+Elasticsearch reads.
 
 Run with:
     uv run pytest tests/id_minter/test_id_minter.py -v
@@ -55,7 +56,6 @@ from tests.mocks import (
     MockCloudwatchClient,
     MockElasticsearchClient,
     MockSmartOpen,
-    MockSNSClient,
 )
 from utils.aws import pydantic_to_s3_json
 
@@ -63,7 +63,6 @@ pytestmark = pytest.mark.database
 
 START_TIME = datetime(2025, 3, 25, 14, 45, 0)
 END_TIME = datetime(2025, 3, 25, 15, 0, 0)
-TEST_SNS_TOPIC_ARN = "arn:aws:sns:eu-west-1:123456789:test-topic"
 
 # Requests for each mode, used to parametrize tests across modes.
 WINDOW_REQUEST = StepFunctionMintingRequest(
@@ -86,20 +85,19 @@ FULL_REPROCESS_REQUEST = StepFunctionMintingRequest(
 
 def _build_runtime(
     conn: pymysql.connections.Connection,
-    downstream_sns_topic_arn: str | None = None,
+    table: IcebergTable,
 ) -> IdMinterRuntime:
     """Build a runtime with a MintingResolver backed by the DB connection."""
     resolver = MintingResolver.from_connection(conn)
     config = IdMinterConfig(
         rds_client=RDSClientConfig(password="id_minter"),
         apply_migrations=False,
-        downstream_sns_topic_arn=downstream_sns_topic_arn,
     )
     return IdMinterRuntime(
         config=config,
         resolver=resolver,
         source_es_mode="local",
-        target_es_mode="local",
+        iceberg_table=table,
     )
 
 
@@ -120,6 +118,7 @@ class TestExecuteWithRealResolver:
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
+        works_identified_table: IcebergTable,
         minting_request: StepFunctionMintingRequest,
     ) -> None:
         """A new work document gets a canonical ID minted from the free pool in every mode."""
@@ -128,7 +127,7 @@ class TestExecuteWithRealResolver:
         si = make_source_identifier("Work", "sierra-system-number", "b1000001")
         doc = make_work_doc(si)
 
-        runtime = _build_runtime(ids_db)
+        runtime = _build_runtime(ids_db, works_identified_table)
 
         with stub_transformer_source([doc]):
             result = execute(minting_request, runtime=runtime)
@@ -141,6 +140,7 @@ class TestExecuteWithRealResolver:
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
+        works_identified_table: IcebergTable,
     ) -> None:
         """Multiple new work documents each get unique canonical IDs."""
         seed_free_ids(ids_db, ["multi001", "multi002", "multi003"])
@@ -152,7 +152,7 @@ class TestExecuteWithRealResolver:
             for i in range(1, 4)
         ]
 
-        runtime = _build_runtime(ids_db)
+        runtime = _build_runtime(ids_db, works_identified_table)
         request = StepFunctionMintingRequest(
             window=IncrementalWindow.model_validate({"end_time": END_TIME}),
             job_id="integration-test-multi",
@@ -172,6 +172,7 @@ class TestExecuteWithRealResolver:
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
+        works_identified_table: IcebergTable,
     ) -> None:
         """A work that already has a canonical ID reuses it without claiming from pool."""
         existing_sid: SourceIdentifierKey = SourceIdentifierKey(
@@ -183,7 +184,7 @@ class TestExecuteWithRealResolver:
         si = make_source_identifier("Work", "sierra-system-number", "b5555")
         doc = make_work_doc(si)
 
-        runtime = _build_runtime(ids_db)
+        runtime = _build_runtime(ids_db, works_identified_table)
         request = StepFunctionMintingRequest(
             window=IncrementalWindow.model_validate({"end_time": END_TIME}),
             job_id="integration-test-existing",
@@ -201,6 +202,7 @@ class TestExecuteWithRealResolver:
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
+        works_identified_table: IcebergTable,
     ) -> None:
         """A work with nested sourceIdentifiers gets all IDs minted."""
         seed_free_ids(ids_db, ["nest0001", "nest0002"])
@@ -209,7 +211,7 @@ class TestExecuteWithRealResolver:
         item_si = make_source_identifier("Item", "sierra-system-number", "i3000")
         doc = make_work_doc(root_si, items=[{"sourceIdentifier": item_si}])
 
-        runtime = _build_runtime(ids_db)
+        runtime = _build_runtime(ids_db, works_identified_table)
         request = StepFunctionMintingRequest(
             window=IncrementalWindow.model_validate({"end_time": END_TIME}),
             job_id="integration-test-nested",
@@ -225,17 +227,17 @@ class TestExecuteWithRealResolver:
         for cid in ["nest0001", "nest0002"]:
             assert get_canonical_status(ids_db, cid) == "assigned"
 
-        # Verify the indexed document has both canonical IDs embedded
-        indexed = MockElasticsearchClient.inputs
-        assert len(indexed) == 1
-        indexed_doc = indexed[0]["_source"]
-        assert indexed_doc["state"]["canonicalId"] is not None
-        assert indexed_doc["items"][0]["canonicalId"] is not None
+        # Verify the written document has both canonical IDs embedded
+        (row,) = works_identified_table.scan().to_arrow().to_pylist()
+        written_doc = json.loads(row["content"])
+        assert written_doc["state"]["canonicalId"] is not None
+        assert written_doc["items"][0]["canonicalId"] is not None
 
     def test_predecessor_mismatch_fails_only_that_work(
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
+        works_identified_table: IcebergTable,
     ) -> None:
         """A registered work whose predecessor has another canonical ID fails; the rest of the batch mints."""
         seed_identifier(
@@ -272,7 +274,7 @@ class TestExecuteWithRealResolver:
             "Work", "sierra-system-number", "b2000002"
         )
 
-        runtime = _build_runtime(ids_db)
+        runtime = _build_runtime(ids_db, works_identified_table)
         request = StepFunctionMintingRequest(
             window=IncrementalWindow.model_validate({"end_time": END_TIME}),
             job_id="integration-test-predecessor-mismatch",
@@ -298,6 +300,7 @@ class TestHandlerWithRealResolver:
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
+        works_identified_table: IcebergTable,
     ) -> None:
         """handler() produces a valid response with minted IDs."""
         seed_free_ids(ids_db, ["hand0001"])
@@ -305,7 +308,7 @@ class TestHandlerWithRealResolver:
         si = make_source_identifier("Work", "sierra-system-number", "b9000")
         doc = make_work_doc(si)
 
-        runtime = _build_runtime(ids_db)
+        runtime = _build_runtime(ids_db, works_identified_table)
         request = StepFunctionMintingRequest(
             window=IncrementalWindow.model_validate({"end_time": END_TIME}),
             job_id="handler-integration",
@@ -317,7 +320,6 @@ class TestHandlerWithRealResolver:
         assert isinstance(response, IdMinterResult)
         assert response.job_id == "handler-integration"
         assert response.success_count == 1
-        assert response.superseded_count == 0
         assert response.failure_count == 0
         assert get_canonical_status(ids_db, "hand0001") == "assigned"
 
@@ -325,13 +327,14 @@ class TestHandlerWithRealResolver:
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
+        works_identified_table: IcebergTable,
     ) -> None:
         """When the free ID pool runs out, affected documents become failures."""
         # No free IDs seeded — pool is empty
         si = make_source_identifier("Work", "sierra-system-number", "b8888")
         doc = make_work_doc(si)
 
-        runtime = _build_runtime(ids_db)
+        runtime = _build_runtime(ids_db, works_identified_table)
         request = StepFunctionMintingRequest(
             window=IncrementalWindow.model_validate({"end_time": END_TIME}),
             job_id="handler-exhaustion",
@@ -350,9 +353,10 @@ class TestHandlerWithRealResolver:
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
+        works_identified_table: IcebergTable,
     ) -> None:
         """An empty time window produces an empty response."""
-        runtime = _build_runtime(ids_db)
+        runtime = _build_runtime(ids_db, works_identified_table)
         request = StepFunctionMintingRequest(
             window=IncrementalWindow.model_validate({"end_time": END_TIME}),
             job_id="handler-empty",
@@ -378,6 +382,7 @@ class TestMetricsPublishing:
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
+        works_identified_table: IcebergTable,
     ) -> None:
         """Metrics are published when pipeline_date is not 'dev'."""
         seed_free_ids(ids_db, ["metr0001"])
@@ -395,7 +400,7 @@ class TestMetricsPublishing:
             config=config,
             resolver=resolver,
             source_es_mode="local",
-            target_es_mode="local",
+            iceberg_table=works_identified_table,
         )
         request = StepFunctionMintingRequest(
             window=IncrementalWindow.model_validate({"end_time": END_TIME}),
@@ -410,7 +415,6 @@ class TestMetricsPublishing:
         assert "failure_count" in metrics
         assert metrics["success_count"]["value"] == 1
         assert metrics["failure_count"]["value"] == 0
-        assert metrics["superseded_count"]["value"] == 0
         assert metrics["success_count"]["dimensions"] == {
             "pipeline_date": "2024-01-01",
             "pipeline_step": "id_minter",
@@ -424,6 +428,7 @@ class TestMetricsPublishing:
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
+        works_identified_table: IcebergTable,
     ) -> None:
         """No metrics are emitted when pipeline_date is 'dev'."""
         seed_free_ids(ids_db, ["metr0002"])
@@ -441,7 +446,7 @@ class TestMetricsPublishing:
             config=config,
             resolver=resolver,
             source_es_mode="local",
-            target_es_mode="local",
+            iceberg_table=works_identified_table,
         )
         request = StepFunctionMintingRequest(
             window=IncrementalWindow.model_validate({"end_time": END_TIME}),
@@ -457,6 +462,7 @@ class TestMetricsPublishing:
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
+        works_identified_table: IcebergTable,
     ) -> None:
         """failure_count metric reflects actual failures."""
         # No free IDs seeded — pool is empty
@@ -473,7 +479,7 @@ class TestMetricsPublishing:
             config=config,
             resolver=resolver,
             source_es_mode="local",
-            target_es_mode="local",
+            iceberg_table=works_identified_table,
         )
         request = StepFunctionMintingRequest(
             window=IncrementalWindow.model_validate({"end_time": END_TIME}),
@@ -496,7 +502,6 @@ class TestMetricsPublishing:
 
         si = make_source_identifier("Work", "sierra-system-number", "b6004")
         doc = make_work_doc(si)
-        doc["type"] = "Visible"
 
         broken_table = MagicMock(spec=IcebergTable)
         broken_table.schema.return_value = WORKS_IDENTIFIED_ICEBERG_SCHEMA
@@ -506,13 +511,11 @@ class TestMetricsPublishing:
             rds_client=RDSClientConfig(password="id_minter"),
             apply_migrations=False,
             pipeline_date="2024-01-01",
-            enable_iceberg_writes=True,
         )
         runtime = IdMinterRuntime(
             config=config,
             resolver=MintingResolver.from_connection(ids_db),
             source_es_mode="local",
-            target_es_mode="local",
             iceberg_table=broken_table,
         )
         request = StepFunctionMintingRequest(
@@ -541,6 +544,7 @@ class TestS3Publishing:
         self,
         mock_es: None,
         ids_db: pymysql.connections.Connection,
+        works_identified_table: IcebergTable,
     ) -> None:
         seed_free_ids(ids_db, ["s3rpt001"])
 
@@ -556,7 +560,7 @@ class TestS3Publishing:
             config=config,
             resolver=MintingResolver.from_connection(ids_db),
             source_es_mode="local",
-            target_es_mode="local",
+            iceberg_table=works_identified_table,
         )
         request = StepFunctionMintingRequest(
             window=IncrementalWindow.model_validate({"end_time": END_TIME}),
@@ -579,182 +583,6 @@ class TestS3Publishing:
         assert report["successful_ids"] == ["s3rpt001"]
         assert report["errors"] == []
         assert report["job_id"] == "s3-report-test"
-
-
-# ---------------------------------------------------------------------------
-# Tests: SNS publishing of successful IDs
-# ---------------------------------------------------------------------------
-
-
-class TestSnsPublishing:
-    """Verify that successful canonical IDs are published to SNS."""
-
-    def test_publishes_successful_ids_to_sns(
-        self,
-        mock_es: None,
-        ids_db: pymysql.connections.Connection,
-    ) -> None:
-        """Successful canonical IDs are published to the configured SNS topic."""
-        seed_free_ids(ids_db, ["sns00001"])
-
-        si = make_source_identifier("Work", "sierra-system-number", "b7001")
-        doc = make_work_doc(si)
-
-        runtime = _build_runtime(ids_db, downstream_sns_topic_arn=TEST_SNS_TOPIC_ARN)
-        request = StepFunctionMintingRequest(
-            window=IncrementalWindow.model_validate({"end_time": END_TIME}),
-            job_id="sns-test-1",
-        )
-
-        with stub_transformer_source([doc]):
-            execute(request, runtime=runtime)
-
-        assert len(MockSNSClient.publish_batch_request_entries) == 1
-        call = MockSNSClient.publish_batch_request_entries[0]
-        assert call["TopicArn"] == TEST_SNS_TOPIC_ARN
-
-        entries = call["PublishBatchRequestEntries"]
-        assert len(entries) == 1
-        # The message should be the canonical ID as a plain string
-        # (wrapped in {"default": "<id>"} for SNS MessageStructure=json)
-        msg = json.loads(entries[0]["Message"])
-        assert msg == {"default": "sns00001"}
-
-    def test_publishes_in_batches_of_10(
-        self,
-        mock_es: None,
-        ids_db: pymysql.connections.Connection,
-    ) -> None:
-        """IDs are chunked into SNS batches of at most 10."""
-        ids = [f"bt{i:06d}" for i in range(25)]
-        seed_free_ids(ids_db, ids)
-
-        docs = [
-            make_work_doc(
-                make_source_identifier("Work", "sierra-system-number", f"b{i}")
-            )
-            for i in range(25)
-        ]
-
-        runtime = _build_runtime(ids_db, downstream_sns_topic_arn=TEST_SNS_TOPIC_ARN)
-        request = StepFunctionMintingRequest(
-            window=IncrementalWindow.model_validate({"end_time": END_TIME}),
-            job_id="sns-batch-test",
-        )
-
-        with stub_transformer_source(docs):
-            execute(request, runtime=runtime)
-
-        calls = MockSNSClient.publish_batch_request_entries
-        assert len(calls) == 3  # 10 + 10 + 5
-        assert len(calls[0]["PublishBatchRequestEntries"]) == 10
-        assert len(calls[1]["PublishBatchRequestEntries"]) == 10
-        assert len(calls[2]["PublishBatchRequestEntries"]) == 5
-
-        # Collect all published IDs
-        published_ids = set()
-        for call in calls:
-            for entry in call["PublishBatchRequestEntries"]:
-                msg = json.loads(entry["Message"])
-                published_ids.add(msg["default"])
-        assert published_ids == set(ids)
-
-    def test_superseded_ids_are_still_published(
-        self,
-        mock_es: None,
-        ids_db: pymysql.connections.Connection,
-    ) -> None:
-        """A write rejected by the version guard is reported as superseded and still
-        forwarded, so the matcher sees the newer copy even if the run that wrote it
-        died before publishing."""
-        from tests.mocks import MockElasticsearchClient
-
-        seed_free_ids(ids_db, ["sup00001", "sup00002"])
-        docs = [
-            make_work_doc(
-                make_source_identifier("Work", "sierra-system-number", "b7101")
-            ),
-            make_work_doc(
-                make_source_identifier("Work", "sierra-system-number", "b7102")
-            ),
-        ]
-
-        runtime = _build_runtime(ids_db, downstream_sns_topic_arn=TEST_SNS_TOPIC_ARN)
-        request = StepFunctionMintingRequest(
-            window=IncrementalWindow.model_validate({"end_time": END_TIME}),
-            job_id="sns-superseded",
-        )
-
-        with stub_transformer_source(docs):
-            # Both free ids get assigned, so one of the two docs is sup00001.
-            MockElasticsearchClient.bulk_errors = [
-                {
-                    "index": {
-                        "_id": "sup00001",
-                        "status": 409,
-                        "error": {"type": "version_conflict_engine_exception"},
-                    }
-                }
-            ]
-            result = execute(request, runtime=runtime)
-
-        assert result.errors == []
-        assert set(result.accepted_ids) | set(result.superseded_ids) == {
-            "sup00001",
-            "sup00002",
-        }
-        assert result.superseded_ids == ["sup00001"]
-
-        published = {
-            json.loads(e["Message"])["default"]
-            for call in MockSNSClient.publish_batch_request_entries
-            for e in call["PublishBatchRequestEntries"]
-        }
-        assert published == {"sup00001", "sup00002"}
-
-    def test_no_sns_publish_when_topic_arn_is_none(
-        self,
-        mock_es: None,
-        ids_db: pymysql.connections.Connection,
-    ) -> None:
-        """No SNS publishing when downstream_sns_topic_arn is not configured."""
-        seed_free_ids(ids_db, ["nosns001"])
-
-        si = make_source_identifier("Work", "sierra-system-number", "b8001")
-        doc = make_work_doc(si)
-
-        runtime = _build_runtime(ids_db)  # No SNS ARN
-        request = StepFunctionMintingRequest(
-            window=IncrementalWindow.model_validate({"end_time": END_TIME}),
-            job_id="no-sns-test",
-        )
-
-        with stub_transformer_source([doc]):
-            result = execute(request, runtime=runtime)
-
-        assert len(result.accepted_ids) == 1
-        assert len(MockSNSClient.publish_batch_request_entries) == 0
-
-    def test_no_sns_publish_when_no_successful_ids(
-        self,
-        mock_es: None,
-        ids_db: pymysql.connections.Connection,
-    ) -> None:
-        """No SNS publishing when there are no successful IDs (e.g. all failures)."""
-        # No free IDs seeded — pool is empty, so minting will fail
-        si = make_source_identifier("Work", "sierra-system-number", "b8002")
-        doc = make_work_doc(si)
-
-        runtime = _build_runtime(ids_db, downstream_sns_topic_arn=TEST_SNS_TOPIC_ARN)
-        request = StepFunctionMintingRequest(
-            source_identifiers=["Work[sierra-system-number/b8002]"],
-            job_id="no-success-test",
-        )
-
-        with stub_transformer_source([doc]):
-            execute(request, runtime=runtime)
-
-        assert len(MockSNSClient.publish_batch_request_entries) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -915,10 +743,7 @@ class TestLambdaHandlerInputDispatch:
 
 class TestBuildRuntime:
     def test_iceberg_setup_failure_raises(self) -> None:
-        config = IdMinterConfig(
-            rds_client=RDSClientConfig(password="id_minter"),
-            enable_iceberg_writes=True,
-        )
+        config = IdMinterConfig(rds_client=RDSClientConfig(password="id_minter"))
 
         with (
             patch.object(
@@ -938,7 +763,6 @@ class TestBuildRuntime:
             [
                 "id_minter",
                 "--dry-run",
-                "--enable-iceberg-writes",
                 "--iceberg-table-mode",
                 "rest",
             ],
