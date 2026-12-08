@@ -46,7 +46,7 @@ class CopyFromCacheFailedError(Exception):
 
 
 class MissingCachedRowError(Exception):
-    """Raised for an image that the cache has no data for."""
+    """Raised for an image without a row in both cache tables for the same thumbnail URL."""
 
 
 def augment_from_cache(
@@ -57,7 +57,10 @@ def augment_from_cache(
     image_id = image.state.id()
     inference = cached.get(image_id)
     if inference is None:
-        raise MissingCachedRowError(f"Image {image_id} has no cached rows")
+        raise MissingCachedRowError(
+            f"Image {image_id} does not have a row in both cache tables "
+            "for the same thumbnail URL"
+        )
     # The image changed after find work ran. The window that holds the change
     # selects it again, as a cache miss.
     if inference.thumbnail_url != get_thumbnail_url(image):

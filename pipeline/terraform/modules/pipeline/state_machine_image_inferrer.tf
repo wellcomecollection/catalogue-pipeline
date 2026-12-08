@@ -168,7 +168,14 @@ module "image_inferrer" {
       # The Map output holds the result of every partition, and a full invoke
       # response for each could pass the 256 KB state limit.
       Output = {}
-      Retry  = local.inference_lambda_retry
+      Retry = concat(local.inference_lambda_retry, [
+        # Timeouts, OOM and crashes. Copying a partition again is idempotent.
+        {
+          ErrorEquals     = ["Lambda.Unknown"]
+          IntervalSeconds = 5
+          MaxAttempts     = 1
+        }
+      ])
     }
   } : null
 

@@ -40,6 +40,12 @@ inference cache. The Map output passes through the state unchanged, so the
 failure check works as it does without it. If the state itself fails, the
 execution fails.
 
+`before_partitions_map` is optional. It adds a second Map between find work and
+`ProcessPartitions`, over another list of partition refs in the find-work
+output. The image inferrer uses it to copy the images whose inferred data is in
+the inference cache. Its failed partitions are recorded in the same way and are
+added to the counts and `failed_partitions` of the `ProcessPartitions` output.
+
 `max_concurrency` is the work-in-progress ceiling. Pin it to the worker's real
 capacity rather than picking a number here: the inferrer pins it to the ASG's
 `max_instances`, and the id-minter to its RDS connection budget. An INLINE Map

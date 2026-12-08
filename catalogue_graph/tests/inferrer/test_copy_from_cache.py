@@ -287,7 +287,9 @@ def test_the_step_fails_when_the_features_row_is_of_another_model_identity(
     )
     append_cache_rows(cache_tables.image_properties, image_properties_cache_row("imgA"))
 
-    with pytest.raises(CopyFromCacheFailedError, match="imgA has no cached rows"):
+    with pytest.raises(
+        CopyFromCacheFailedError, match="imgA does not have a row in both cache tables"
+    ):
         _copy(_event(cache_tables, "imgA"))
 
     assert _indexed() == {}
@@ -303,7 +305,9 @@ def test_the_step_fails_when_the_image_properties_row_is_of_another_encoder_vers
         image_properties_cache_row("imgA", palette_encoder_version="palette-v0"),
     )
 
-    with pytest.raises(CopyFromCacheFailedError, match="imgA has no cached rows"):
+    with pytest.raises(
+        CopyFromCacheFailedError, match="imgA does not have a row in both cache tables"
+    ):
         _copy(_event(cache_tables, "imgA"))
 
     assert _indexed() == {}
@@ -333,7 +337,9 @@ def test_the_step_fails_when_the_rows_of_an_image_are_for_different_thumbnail_ur
         image_properties_cache_row("imgA", OLD_THUMBNAIL_URL),
     )
 
-    with pytest.raises(CopyFromCacheFailedError, match="imgA has no cached rows"):
+    with pytest.raises(
+        CopyFromCacheFailedError, match="imgA does not have a row in both cache tables"
+    ):
         _copy(_event(cache_tables, "imgA"))
 
     assert _indexed() == {}
@@ -353,7 +359,9 @@ def test_the_step_fails_after_writing_the_rest_when_an_image_has_no_cached_row(
             cache_tables.image_properties, image_properties_cache_row("imgB")
         )
 
-    with pytest.raises(CopyFromCacheFailedError, match="imgB has no cached rows"):
+    with pytest.raises(
+        CopyFromCacheFailedError, match="imgB does not have a row in both cache tables"
+    ):
         _copy(_event(cache_tables, "imgA", "imgB"))
 
     assert sorted(_indexed()) == ["imgA"]

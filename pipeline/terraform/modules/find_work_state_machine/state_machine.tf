@@ -22,6 +22,13 @@ locals {
     },
   )
 
+  # State names are unique across the whole definition, so the Map that runs
+  # before has its own name for the state that records a failure.
+  failure_state_names = {
+    for name in keys(local.worker_states) :
+    name => name == var.worker_state_name ? "RecordPartitionFailure" : "Record${name}Failure"
+  }
+
   # The inline processor of each Map, by the name of its worker state.
   item_processors = {
     for name, worker_state in local.worker_states : name => {
@@ -34,12 +41,12 @@ locals {
             {
               ErrorEquals = ["States.ALL"]
               Output      = "{% {'partition_failed': true, 's3_uri': $states.input.s3_uri, 'error': $substring($string($states.errorOutput), 0, 1000)} %}"
-              Next        = "RecordPartitionFailure"
+              Next        = local.failure_state_names[name]
             }
           ]
           End = true
         })
-        RecordPartitionFailure = {
+        (local.failure_state_names[name]) = {
           Type = "Pass"
           End  = true
         }
