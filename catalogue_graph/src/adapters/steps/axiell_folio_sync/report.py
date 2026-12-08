@@ -35,7 +35,7 @@ PIPELINE_STEP = "axiell_folio_sync"
 _UPSERT_ORDER: tuple[FolioRecordType, ...] = ("instance", "holdings", "item")
 _CASCADE_ORDER: tuple[FolioRecordType, ...] = ("item", "holdings", "instance")
 
-type _RecordEntry = SyncSuccessEntry | SyncDeletionEntry
+type _RecordEntry = SyncSuccessEntry | SyncErrorEntry | SyncDeletionEntry
 
 
 class AxiellFolioSyncReport(PipelineReport):
@@ -127,41 +127,63 @@ class AxiellFolioSyncReport(PipelineReport):
         ]
 
     def activity_log(self) -> list[ActivityLogEntry]:
-        """One line per FOLIO record the run wrote.
+        """One line per FOLIO record the run wrote, including writes made before
+        a failure.
 
-        Upserted records come first, then suppressed and deleted ones, each in
-        the order its records were written. Each line carries its record's
-        timestamp, so sorting on it gives the run's order across the two. A
-        cascade that errored partway still lists the records it actioned.
-        Lookups that changed nothing ("skip", "already_suppressed") are left out.
+        Lines are grouped: successful upserts, failed upserts (with any rollback
+        deletes), then suppressions and deletions. Sort on the timestamp for the
+        run's order. Lookups that changed nothing are left out.
         """
-        entries: list[tuple[_RecordEntry, str, tuple[FolioRecordType, ...]]] = [
-            (entry, entry.source_id, _UPSERT_ORDER) for entry in self.successful
-        ]
-        entries += [
-            (entry, entry.record_id, _CASCADE_ORDER) for entry in self.deletions
-        ]
-        log = []
-        for entry, source_id, order in entries:
-            for record_type in order:
-                action = getattr(entry, f"{record_type}_action")
-                folio_id = getattr(entry, f"{record_type}_id")
-                if action not in WRITE_ACTIONS or folio_id is None:
-                    continue
-                log.append(
-                    ActivityLogEntry(
-                        timestamp=entry.timestamp,
-                        folio_target=self.folio_target,
-                        account=self.folio_account,
-                        action=action,
-                        record_type=record_type,
-                        folio_id=folio_id,
-                        source_id=source_id,
-                        changeset_id=entry.changeset_id,
-                        dry_run=self.dry_run,
-                    )
+        log: list[ActivityLogEntry] = []
+        for entry in self.successful:
+            log += self._entity_lines(entry, entry.source_id, _UPSERT_ORDER)
+        for error in self.errors:
+            log += self._entity_lines(error, error.source_id, _UPSERT_ORDER)
+            log += [
+                self._line(
+                    error, error.source_id, record.record_type, "delete", record.id
                 )
+                for record in error.rolled_back
+            ]
+        for deletion in self.deletions:
+            log += self._entity_lines(deletion, deletion.record_id, _CASCADE_ORDER)
         return log
+
+    def _entity_lines(
+        self,
+        entry: _RecordEntry,
+        source_id: str,
+        order: tuple[FolioRecordType, ...],
+    ) -> list[ActivityLogEntry]:
+        lines = []
+        for record_type in order:
+            action = getattr(entry, f"{record_type}_action")
+            folio_id = getattr(entry, f"{record_type}_id")
+            if action in WRITE_ACTIONS and folio_id is not None:
+                lines.append(
+                    self._line(entry, source_id, record_type, action, folio_id)
+                )
+        return lines
+
+    def _line(
+        self,
+        entry: _RecordEntry,
+        source_id: str,
+        record_type: FolioRecordType,
+        action: str,
+        folio_id: str,
+    ) -> ActivityLogEntry:
+        return ActivityLogEntry(
+            timestamp=entry.timestamp,
+            folio_target=self.folio_target,
+            account=self.folio_account,
+            source_id=source_id,
+            record_type=record_type,
+            action=action,
+            folio_id=folio_id,
+            changeset_id=entry.changeset_id,
+            dry_run=self.dry_run,
+        )
 
     @property
     def s3_uri(self) -> str:

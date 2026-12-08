@@ -164,7 +164,7 @@ The parameter is seeded with placeholders by Terraform; real values are set out-
 ## Run reports
 
 Each run writes a single JSON report to the manifest bucket (`wellcomecollection-axiell-folio-sync-manifests`,
-expiring after `manifest_retention_days`, default 90):
+expiring after 365 days, set by `manifest_retention_days`):
 
 * `manifests/<source>/<job_id>.json` (source `axiell` or `axiell_uat`, because the two adapters' runs share job ids) — counts, the successfully synced records with per-entity actions (`successful`), and
   per-record errors with the failing stage (`errors`)
@@ -177,7 +177,7 @@ introduced for the transformers and ID minter in
 The report also records the FOLIO account the run used (`folio_account`), and each successful and deletion entry
 records the FOLIO id of every instance, holdings and item it actioned. That is enough to produce the FOLIO activity
 log, one line per write with its time, FOLIO instance (prod, test or dev), account, action and record id, without
-going back to FOLIO:
+going back to FOLIO. Writes made before a failed upsert, and any rollback deletes, are logged too:
 
 ```bash
 AWS_PROFILE=platform-developer uv run python scripts/axiell_folio_activity_log.py \

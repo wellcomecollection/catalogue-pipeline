@@ -432,13 +432,17 @@ def _best_effort_delete(
     path: str,
     source_id: str,
     entity: str,
-) -> None:
-    """Attempt cleanup for create-path partial failures; never raise."""
+) -> bool:
+    """Attempt cleanup for create-path partial failures; never raise.
+
+    Returns whether the delete succeeded, so the caller can report it.
+    """
     try:
         folio.delete(path)
         logger.info(
             "rollback_deleted entity=%s path=%s source_id=%s", entity, path, source_id
         )
+        return True
     except Exception as exc:
         logger.warning(
             "rollback_delete_failed entity=%s path=%s source_id=%s error=%s",
@@ -447,3 +451,4 @@ def _best_effort_delete(
             source_id,
             exc,
         )
+        return False

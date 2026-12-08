@@ -98,6 +98,11 @@ module "axiell_folio_sync" {
     aws_s3tables_table_bucket.axiell_uat_table_bucket.arn,
   ]
   manifest_bucket_name = "wellcomecollection-axiell-folio-sync-manifests"
+  # The run reports are the only source of the FOLIO activity log until it has
+  # a store of its own, and activity reports need to reach back further than
+  # the module's default of 90 days. S3 counts expiry from each report's
+  # creation, so reports already written keep the longer life too.
+  manifest_retention_days = 365
 
   # The FOLIO dev server shares the catalogue VPC, so the ENIs go in the same
   # private subnets as the adapter ECS tasks above. See folio_dev_sandbox.tf.

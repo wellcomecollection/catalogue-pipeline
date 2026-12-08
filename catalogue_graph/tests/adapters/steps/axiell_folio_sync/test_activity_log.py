@@ -20,6 +20,7 @@ from adapters.steps.axiell_folio_sync.mapping import (
 from adapters.steps.axiell_folio_sync.models import (
     AxiellFolioSyncEvent,
     SyncDeletionEntry,
+    SyncErrorEntry,
 )
 from adapters.steps.axiell_folio_sync.report import AxiellFolioSyncReport
 from adapters.steps.axiell_folio_sync.run_axiell_folio_sync import run_sync
@@ -195,3 +196,155 @@ def test_script_writes_one_csv_line_per_write() -> None:
         "dry_run": "False",
     }
     assert [row["folio_id"] for row in rows] == ["item-1", "holdings-1", "instance-1"]
+
+
+# -- upserts that fail partway --
+
+
+class _PartialInventory:
+    """FOLIO where some records exist, one kind of write fails, and deletes may fail."""
+
+    def __init__(
+        self,
+        *,
+        existing: tuple[str, ...] = (),
+        failing_path: str,
+        delete_fails: bool = False,
+    ) -> None:
+        self.existing = existing
+        self.failing_path = failing_path
+        self.delete_fails = delete_fails
+        self.deleted: list[str] = []
+
+    def get(self, path: str, params: Any = None) -> dict[str, Any]:
+        list_key = {
+            "/inventory/instances": "instances",
+            "/holdings-storage/holdings": "holdingsRecords",
+            "/inventory/items": "items",
+        }[path]
+        folio_id = params["query"].split('"')[1]
+        return {list_key: [{"id": folio_id}]} if path in self.existing else {}
+
+    def post(self, path: str, payload: Any) -> dict[str, Any]:
+        if path == self.failing_path:
+            raise RuntimeError(f"POST {path} failed: 422 rejected")
+        return {}
+
+    def put(self, path: str, payload: Any) -> dict[str, Any]:
+        if path.startswith(self.failing_path):
+            raise RuntimeError(f"PUT {path} failed: 422 rejected")
+        return {}
+
+    def delete(self, path: str) -> dict[str, Any]:
+        if self.delete_fails:
+            raise RuntimeError(f"DELETE {path} failed: 500")
+        self.deleted.append(path)
+        return {}
+
+
+def _run_partial(
+    monkeypatch: pytest.MonkeyPatch, folio: _PartialInventory
+) -> tuple[AxiellFolioSyncReport, Any]:
+    captured = _captured_report(monkeypatch)
+    response = run_sync(
+        AxiellFolioSyncEvent(job_id="job-1", changeset_ids=["cs1"]),
+        [_row("sel", SELECTED)],
+        FakeRefCache(),  # type: ignore[arg-type]
+        folio,
+        dry_run=False,
+        folio_account="sync-user",
+        manifest_bucket="bucket-1",
+    )
+    return captured["report"], response
+
+
+def test_update_made_before_a_failure_is_logged_but_the_record_still_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The instance exists and is updated; the holdings write then fails. The
+    # update is not undone, so it belongs in the activity log.
+    report, response = _run_partial(
+        monkeypatch,
+        _PartialInventory(
+            existing=("/inventory/instances",),
+            failing_path="/holdings-storage/holdings",
+        ),
+    )
+
+    assert report.successful == []
+    assert response.counts["failed"] == 1
+    [error] = report.errors
+    assert (error.instance_action, error.instance_id) == ("update", _instance_id(GUID))
+    assert error.holdings_action is None
+    assert [
+        (line.record_type, line.action, line.folio_id) for line in report.activity_log()
+    ] == [("instance", "update", _instance_id(GUID))]
+
+
+def test_records_created_then_rolled_back_are_logged_both_ways(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Nothing exists: the instance and holdings are created, the item create
+    # fails, and both are deleted again, holdings first.
+    folio = _PartialInventory(failing_path="/inventory/items")
+
+    report, _ = _run_partial(monkeypatch, folio)
+
+    [error] = report.errors
+    assert [(r.record_type, r.id) for r in error.rolled_back] == [
+        ("holdings", _holdings_id(GUID)),
+        ("instance", _instance_id(GUID)),
+    ]
+    assert [
+        (line.record_type, line.action, line.folio_id) for line in report.activity_log()
+    ] == [
+        ("instance", "create", _instance_id(GUID)),
+        ("holdings", "create", _holdings_id(GUID)),
+        ("holdings", "delete", _holdings_id(GUID)),
+        ("instance", "delete", _instance_id(GUID)),
+    ]
+    assert {line.source_id for line in report.activity_log()} == {"sel"}
+
+
+def test_a_rollback_that_fails_is_not_logged_as_a_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    report, _ = _run_partial(
+        monkeypatch,
+        _PartialInventory(failing_path="/inventory/items", delete_fails=True),
+    )
+
+    [error] = report.errors
+    assert error.rolled_back == []
+    # The creates stand, because the deletes did not happen.
+    assert [(line.record_type, line.action) for line in report.activity_log()] == [
+        ("instance", "create"),
+        ("holdings", "create"),
+    ]
+
+
+def test_a_cascade_failure_is_not_logged_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A cascade's partial writes are listed under deletions, so its error entry
+    # adds nothing to the activity log.
+    report = _report(
+        item_action="suppress",
+        item_id="item-1",
+        holdings_action=None,
+        instance_action=None,
+    ).model_copy(
+        update={
+            "errors": [
+                SyncErrorEntry(
+                    source_id=GUID,
+                    changeset_id="cs1",
+                    stage="suppress",
+                    error=[{"type": "api", "detail": "failed"}],
+                    timestamp="2026-12-03T10:00:00+00:00",
+                )
+            ]
+        }
+    )
+
+    assert [line.folio_id for line in report.activity_log()] == ["item-1"]

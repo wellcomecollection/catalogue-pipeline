@@ -492,12 +492,23 @@ def run_sync(
         if result.errors:
             counts["failed"] += 1
             total_errors += 1
+            # Keep the writes made before the failure, for the activity log.
             errors_list.append(
                 _build_error(
                     source_id,
                     changeset_id,
                     "upsert",
                     [e.model_dump() for e in result.errors],
+                ).model_copy(
+                    update={
+                        "instance_action": result.instance.action,
+                        "holdings_action": result.holdings.action,
+                        "item_action": result.item.action,
+                        "instance_id": result.instance.id,
+                        "holdings_id": result.holdings.id,
+                        "item_id": result.item.id,
+                        "rolled_back": result.rolled_back,
+                    }
                 )
             )
         else:
