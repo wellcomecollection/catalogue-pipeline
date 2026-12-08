@@ -194,6 +194,7 @@ def handler(
         inventory,
         dry_run=dry_run,
         folio_target=folio_target,
+        folio_account=okapi["username"],
         manifest_bucket=manifest_bucket,
         deletions=deletions,
         tombstones=tombstones,

@@ -17,6 +17,9 @@ from typing import ClassVar
 from pydantic import Field
 
 from adapters.steps.axiell_folio_sync.models import (
+    WRITE_ACTIONS,
+    ActivityLogEntry,
+    FolioRecordType,
     FolioTarget,
     SyncDeletionEntry,
     SyncErrorEntry,
@@ -26,6 +29,13 @@ from adapters.steps.axiell_folio_sync.models import (
 from utils.reporting import PipelineMetric, PipelineReport
 
 PIPELINE_STEP = "axiell_folio_sync"
+
+# The order each kind of entry writes its records in: an upsert creates parents
+# first, and a suppress or delete cascade works from the child up.
+_UPSERT_ORDER: tuple[FolioRecordType, ...] = ("instance", "holdings", "item")
+_CASCADE_ORDER: tuple[FolioRecordType, ...] = ("item", "holdings", "instance")
+
+type _RecordEntry = SyncSuccessEntry | SyncErrorEntry | SyncDeletionEntry
 
 
 class AxiellFolioSyncReport(PipelineReport):
@@ -39,6 +49,9 @@ class AxiellFolioSyncReport(PipelineReport):
     dry_run: bool
     # Ties a stored manifest to the FOLIO instance it describes.
     folio_target: FolioTarget
+    # The FOLIO user the run authenticated as, which every write in the run is
+    # made by. Null in reports written before it was recorded.
+    folio_account: str | None = None
     counts: dict[str, int]
     successful: list[SyncSuccessEntry] = Field(default_factory=list)
     errors: list[SyncErrorEntry] = Field(default_factory=list)
@@ -112,6 +125,65 @@ class AxiellFolioSyncReport(PipelineReport):
             ),
             PipelineMetric(name="records_processed", value=self.counts.get("total", 0)),
         ]
+
+    def activity_log(self) -> list[ActivityLogEntry]:
+        """One line per FOLIO record the run wrote, including writes made before
+        a failure.
+
+        Lines are grouped: successful upserts, failed upserts (with any rollback
+        deletes), then suppressions and deletions. Sort on the timestamp for the
+        run's order. Lookups that changed nothing are left out.
+        """
+        log: list[ActivityLogEntry] = []
+        for entry in self.successful:
+            log += self._entity_lines(entry, entry.source_id, _UPSERT_ORDER)
+        for error in self.errors:
+            log += self._entity_lines(error, error.source_id, _UPSERT_ORDER)
+            log += [
+                self._line(
+                    error, error.source_id, record.record_type, "delete", record.id
+                )
+                for record in error.rolled_back
+            ]
+        for deletion in self.deletions:
+            log += self._entity_lines(deletion, deletion.record_id, _CASCADE_ORDER)
+        return log
+
+    def _entity_lines(
+        self,
+        entry: _RecordEntry,
+        source_id: str,
+        order: tuple[FolioRecordType, ...],
+    ) -> list[ActivityLogEntry]:
+        lines = []
+        for record_type in order:
+            action = getattr(entry, f"{record_type}_action")
+            folio_id = getattr(entry, f"{record_type}_id")
+            if action in WRITE_ACTIONS and folio_id is not None:
+                lines.append(
+                    self._line(entry, source_id, record_type, action, folio_id)
+                )
+        return lines
+
+    def _line(
+        self,
+        entry: _RecordEntry,
+        source_id: str,
+        record_type: FolioRecordType,
+        action: str,
+        folio_id: str,
+    ) -> ActivityLogEntry:
+        return ActivityLogEntry(
+            timestamp=entry.timestamp,
+            folio_target=self.folio_target,
+            account=self.folio_account,
+            source_id=source_id,
+            record_type=record_type,
+            action=action,
+            folio_id=folio_id,
+            changeset_id=entry.changeset_id,
+            dry_run=self.dry_run,
+        )
 
     @property
     def s3_uri(self) -> str:
