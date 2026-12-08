@@ -132,8 +132,10 @@ def list_s3_objects(bucket: str, prefix: str) -> list[dict]:
     return s3_objects
 
 
-def delete_s3_keys(bucket: str, keys: list[str]) -> None:
+def delete_s3_keys(bucket: str, keys: list[str]) -> dict[str, str]:
+    """Delete the objects, returning the S3 error code of each key that was not deleted."""
     s3_client = boto3.client("s3")
+    error_codes = {}
 
     # DeleteObjects takes at most 1000 keys per request.
     for i in range(0, len(keys), 1000):
@@ -141,8 +143,9 @@ def delete_s3_keys(bucket: str, keys: list[str]) -> None:
             Bucket=bucket,
             Delete={"Objects": [{"Key": k} for k in keys[i : i + 1000]], "Quiet": True},
         )
-        if response.get("Errors"):
-            raise RuntimeError(f"Failed to delete S3 objects: {response['Errors']}")
+        for error in response.get("Errors", []):
+            error_codes[error["Key"]] = error["Code"]
+    return error_codes
 
 
 def delete_s3_objects(bucket: str, prefix: str, suffix: str) -> int:
@@ -152,7 +155,8 @@ def delete_s3_objects(bucket: str, prefix: str, suffix: str) -> int:
         if s3_object["Key"].endswith(suffix):
             keys.append(s3_object["Key"])
 
-    delete_s3_keys(bucket, keys)
+    if error_codes := delete_s3_keys(bucket, keys):
+        raise RuntimeError(f"Failed to delete S3 objects: {error_codes}")
     return len(keys)
 
 

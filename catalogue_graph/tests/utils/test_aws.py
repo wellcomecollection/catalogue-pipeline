@@ -1,9 +1,7 @@
-from typing import Any
-
 import pytest
 
 from tests.mocks import MockS3Client
-from utils.aws import delete_s3_keys, list_s3_objects
+from utils.aws import delete_s3_keys, delete_s3_objects, list_s3_objects
 
 BUCKET = "test-bucket"
 
@@ -53,13 +51,34 @@ def test_delete_s3_keys_deletes_at_most_1000_keys_per_request(
     assert MockS3Client.deleted_keys == [(BUCKET, key) for key in _keys(key_count)]
 
 
-def test_delete_s3_keys_raises_when_a_key_is_not_deleted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def report_error(*args: Any, **kwargs: Any) -> dict:
-        return {"Errors": [{"Key": "prefix/0.parquet", "Code": "AccessDenied"}]}
+def _report_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Makes every delete request report that its first key was not deleted."""
+
+    def report_error(self: MockS3Client, Bucket: str, Delete: dict) -> dict:  # noqa: N803
+        key = Delete["Objects"][0]["Key"]
+        return {"Errors": [{"Key": key, "Code": "AccessDenied", "Message": "Denied"}]}
 
     monkeypatch.setattr(MockS3Client, "delete_objects", report_error)
 
+
+def test_delete_s3_keys_returns_the_error_codes_of_every_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _report_errors(monkeypatch)
+
+    assert delete_s3_keys(BUCKET, _keys(1500)) == {
+        "prefix/0.parquet": "AccessDenied",
+        "prefix/1000.parquet": "AccessDenied",
+    }
+
+
+def test_delete_s3_objects_raises_when_a_key_is_not_deleted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _report_errors(monkeypatch)
+    MockS3Client.add_list_objects_response(
+        BUCKET, "prefix/", [{"Key": "prefix/0.parquet", "Size": 1}]
+    )
+
     with pytest.raises(RuntimeError, match="AccessDenied"):
-        delete_s3_keys(BUCKET, _keys(1))
+        delete_s3_objects(BUCKET, "prefix/", ".parquet")

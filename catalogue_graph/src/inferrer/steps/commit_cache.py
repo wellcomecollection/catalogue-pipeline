@@ -152,17 +152,27 @@ class StagedRowsCommitter:
         self.committed_row_count += rows.num_rows
         self.committed_file_count += len(files)
 
+        # The next run appends the rows of a file left in S3 again. Readers take
+        # the latest row of each image.
         try:
-            delete_s3_keys(self.bucket, list(files))
+            error_codes = delete_s3_keys(self.bucket, list(files))
         except Exception:
-            # The next run appends the rows again. Readers take the latest row
-            # of each image.
             logger.exception(
                 "Committed staged files could not be deleted",
                 table_name=self.table_name,
                 file_count=len(files),
             )
             self.failed_file_count += len(files)
+            return
+
+        if error_codes:
+            logger.error(
+                "Committed staged files could not be deleted",
+                table_name=self.table_name,
+                file_count=len(error_codes),
+                error_codes=error_codes,
+            )
+            self.failed_file_count += len(error_codes)
 
 
 def handler(

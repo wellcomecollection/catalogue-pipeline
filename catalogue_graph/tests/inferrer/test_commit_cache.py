@@ -281,6 +281,26 @@ def test_files_that_cannot_be_deleted_are_committed_and_fail_the_step(
     assert _metrics() == {"committed_row_count": 4, "failed_file_count": 2}
 
 
+def test_only_the_files_s3_did_not_delete_are_counted_as_failed(
+    cache_tables: CacheTables, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stage("a")
+    _stage("b")
+    undeleted_key = staged_keys(EVENT, FEATURES)[0]
+
+    def delete_all_but_one(bucket: str, keys: list[str]) -> dict[str, str]:
+        if undeleted_key in keys:
+            return {undeleted_key: "AccessDenied"}
+        return {}
+
+    monkeypatch.setattr(commit_cache, "delete_s3_keys", delete_all_but_one)
+
+    _commit_failing()
+
+    assert _hits("a", "b") == {"a", "b"}
+    assert _metrics() == {"committed_row_count": 4, "failed_file_count": 1}
+
+
 @pytest.mark.parametrize(
     "content",
     [b"not a Parquet file", pa.table({"id": ["a"]}), _rows_of_the_wrong_type()],
