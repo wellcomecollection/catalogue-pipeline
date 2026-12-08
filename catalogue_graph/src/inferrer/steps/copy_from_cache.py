@@ -1,13 +1,14 @@
 #!/usr/bin/env python
 """Copy step of the image-inferrer state machine.
 
-Runs as a Lambda, once per copy partition that find work wrote. Given the ids of
-images whose inferred data is cached, it reads their rows from the inference
-cache tables at the snapshots find work read, reads their `Image[Initial]`
-documents, and writes `Image[Augmented]` documents to the `images-augmented`
-index. It downloads no image and calls no inferrer. An image whose thumbnail URL
-changed after find work ran is skipped and counted. The step fails after writing
-every batch if any image has no cached row or could not be indexed.
+Runs as a Lambda, once for each copy partition from find work. A partition
+holds the ids of images whose inferred data is in the inference cache.
+
+For each image, the step combines its `images-initial` document with its cached
+data and writes the result to `images-augmented`.
+
+An image whose thumbnail URL has changed since find work ran is skipped. The
+step fails if any image has no cached data or cannot be indexed.
 """
 
 from __future__ import annotations
