@@ -38,7 +38,7 @@ Before replaying a window, check that no `graph-pipeline-ingestor` execution for
 The batch merger merges a component only when one of its works has a new row in the `works_identified` table. To merge a work again, replay the id-minter for it in ids mode:
 
 ```json
-{"jobId": "remerge-01", "sourceIdentifiers": ["Work[sierra-system-number/b1000001]"]}
+{"job_id": "remerge-01", "ids": ["Work[sierra-system-number/b1000001]"]}
 ```
 
 The id-minter appends a row even when Elasticsearch already holds that version of the work. The batch merger then sees the component as changed, merges all of its works and images, and stamps a new `indexed_at` on each, so the next ingest window picks them up.
