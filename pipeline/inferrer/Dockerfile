@@ -52,8 +52,8 @@ RUN --mount=type=cache,target=/root/.cache/uv  \
 
 FROM  public.ecr.aws/docker/library/python:${pythonversion}-slim  AS base
 
-# curl is used by the Container HEALTHCHECK on AWS
-RUN apt-get update && apt-get -y install curl
+# curl is used by the Container HEALTHCHECK on AWS; upgrade picks up Debian security fixes the base image lacks.
+RUN apt-get update && apt-get -y upgrade && apt-get -y install curl
 
 ENV PYTHONPATH=/app
 ENV PATH="/venv/bin:$PATH"

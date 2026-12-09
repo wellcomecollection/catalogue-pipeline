@@ -16,7 +16,8 @@ COPY packages/ ./packages/
 RUN pip install uv==0.13.7
 
 # Install git and clean up apt cache
-RUN apt-get update && apt-get install -y ca-certificates git && rm -rf /var/lib/apt/lists/*
+# upgrade takes Debian security fixes the base image lacks.
+RUN apt-get update && apt-get upgrade -y && apt-get install -y ca-certificates git && rm -rf /var/lib/apt/lists/*
 
 # Copy and install custom certificates
 COPY certs/* /usr/local/share/ca-certificates/
