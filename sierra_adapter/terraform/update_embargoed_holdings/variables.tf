@@ -13,3 +13,8 @@ variable "lambda_error_alarm_arn" {
 variable "infra_bucket" {
   type = string
 }
+
+# False stops the daily run, which sends windows to the holdings reader
+variable "enabled" {
+  type = bool
+}
