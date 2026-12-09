@@ -1,3 +1,4 @@
+import hashlib
 import unicodedata
 from collections.abc import Generator
 from typing import Literal
@@ -33,6 +34,20 @@ class Identifiers(SerialisableModel):
             yield identifier.value
 
 
+_SPACE_LIKE_CATEGORIES = {"Zs", "Zl", "Zp", "Cc", "Cf"}
+
+
+def _hashable_form(label: str) -> str:
+    # Separators and control characters become spaces first, because Java and
+    # Python disagree on what whitespace is and the Scala transformers must agree.
+    spaced = "".join(
+        " " if unicodedata.category(ch) in _SPACE_LIKE_CATEGORIES else ch
+        for ch in label
+    )
+    working = trim_trailing_period(spaced).strip().lower()
+    return unicodedata.normalize("NFKD", working).strip()
+
+
 class Identifiable(Identifiers):
     canonical_id: str | None = None
     # Read by the id-minter on first mint, to inherit the predecessor's canonical id.
@@ -57,6 +72,8 @@ class Identifiable(Identifiers):
         3. Lowercase the string.
         4. Unicode normalize (NFKD) then drop all non-ASCII code points.
         5. Trim again (in case normalization introduced spacing changes).
+           If nothing is left of a non-blank label, use a SHA-256 of its
+           NFKD form instead, so labels with no ASCII characters stay distinct.
         6. Truncate to 255 characters (DB column width parity).
         7. Return an Identifiable with identifier_type 'label-derived'.
         """
@@ -70,6 +87,12 @@ class Identifiable(Identifiers):
         ascii_only = "".join(ch for ch in normalized if ord(ch) < 128)
         # Step 5
         ascii_only = ascii_only.strip()
+        hashable = _hashable_form(label)
+        if hashable and all(ord(ch) >= 128 or ch == " " for ch in hashable):
+            # Hashed rather than kept as-is: the id-minter database needs ASCII values.
+            # Lone surrogates become "?", as they do in the Scala implementation.
+            digest = hashlib.sha256(hashable.encode("utf-8", "replace")).hexdigest()
+            ascii_only = f"sha256:{digest}"
         # Step 6
         truncated = ascii_only[:255].strip()
 

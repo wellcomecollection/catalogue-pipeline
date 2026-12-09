@@ -7,7 +7,10 @@ import weco.catalogue.internal_model.identifiers.{
 }
 import weco.pipeline.transformer.text.TextNormalisation._
 
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.text.Normalizer
+import java.util.Locale
 
 trait LabelDerivedIdentifiers {
 
@@ -26,13 +29,20 @@ trait LabelDerivedIdentifiers {
     label: String,
     ontologyType: String
   ): IdState.Identifiable = {
-    val normalizedLabel = Normalizer
-      .normalize(
-        label.trimTrailingPeriod.trim.toLowerCase,
-        Normalizer.Form.NFKD
-      )
-      .replaceAll("[^\\p{ASCII}]", "")
-      .trim
+    val asciiLabel = asciiFold(decompose(label))
+
+    // A label with no ASCII characters would fold to the empty string and share
+    // an identifier with every other such label, so it is hashed instead.
+    // The hash keeps the value ASCII, which the ID minter database requires.
+    //
+    // Separators and control characters become spaces first, because Java and
+    // Python (which derives the same identifiers) disagree on what whitespace is.
+    val cleanLabel = decompose(label.replaceAll("[\\p{Z}\\p{Cc}\\p{Cf}]", " "))
+
+    val normalizedLabel =
+      if (asciiFold(cleanLabel).isEmpty && cleanLabel.nonEmpty)
+        "sha256:" + sha256Hex(cleanLabel)
+      else asciiLabel
 
     // We have a handful of works that need label-derived identifiers which are
     // longer than the 'SourceId' column in the ID minter database.
@@ -54,4 +64,22 @@ trait LabelDerivedIdentifiers {
       )
     )
   }
+
+  private def decompose(label: String): String =
+    Normalizer
+      .normalize(
+        label.trimTrailingPeriod.trim.toLowerCase(Locale.ROOT),
+        Normalizer.Form.NFKD
+      )
+      .trim
+
+  private def asciiFold(text: String): String =
+    text.replaceAll("[^\\p{ASCII}]", "").trim
+
+  private def sha256Hex(text: String): String =
+    MessageDigest
+      .getInstance("SHA-256")
+      .digest(text.getBytes(StandardCharsets.UTF_8))
+      .map("%02x".format(_))
+      .mkString
 }
