@@ -197,7 +197,7 @@ Axiell record id and, where the record has one, its object number, which is how 
 When `FAILURE_NOTIFICATION_TOPIC_ARN` is set, a run that wrote to FOLIO and had failures posts a summary through that
 Chatbot topic (`failure_notifier.py`): the failures grouped by reason, largest first, with a count for each, up to 10
 records under each reason and up to 10 reasons, and a link to the run report for the full list. Terraform sends it to
-Collection Information's channel, `#collection-info-sync-notifications` (`infra/adapters/axiell_folio_sync_notifications.tf`).
+Collection Information's channel (`infra/adapters/axiell_folio_sync_notifications.tf`).
 With `FAILURE_NOTIFICATION_SLACK_GROUP_ID` set, it opens by mentioning that Slack user group, for a channel where they
 would not otherwise be notified. Dry runs post nothing.
 Posting never fails the run: an error there is logged, because failing the run after its writes would make Step
