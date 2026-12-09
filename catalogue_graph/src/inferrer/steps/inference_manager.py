@@ -189,7 +189,7 @@ def handler(
         processed_count=transformer.processed_count,
         augmented_count=len(result.accepted_ids) + len(result.superseded_ids),
         download_failure_count=transformer.skipped_count,
-        failure_count=len(result.errors),
+        failure_count=result.error_count,
     )
     logger.info("Inference complete", **report.model_dump(exclude_none=True))
     report.publish()

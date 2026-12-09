@@ -369,6 +369,19 @@ def test_the_step_fails_after_writing_the_rest_when_an_image_has_no_cached_row(
     assert _reported("failure_count") == 1
 
 
+def test_every_failed_image_is_counted_when_there_are_more_than_the_errors_kept(
+    cache_tables: CacheTables,
+) -> None:
+    image_ids = [f"img{n:04d}" for n in range(1_100)]
+    _seed_initial_images(*image_ids)
+    cache_tables.cache("imgCached")
+
+    with pytest.raises(CopyFromCacheFailedError, match="1100 of 1100 images"):
+        _copy(_event(cache_tables, *image_ids))
+
+    assert _reported("failure_count") == 1_100
+
+
 def test_the_step_fails_when_elasticsearch_rejects_a_document(
     cache_tables: CacheTables,
 ) -> None:

@@ -39,6 +39,9 @@ class SinkResult:
     # Rejected by the sink. Unlike `errors`, never capped.
     failed_ids: list[str] = field(default_factory=list)
     errors: list[TransformationError] = field(default_factory=list)
+    # Every record that failed to transform or was rejected by the sink. Unlike
+    # `errors`, never capped.
+    error_count: int = 0
 
 
 def _error(exception: Exception | dict, stage: str, row_id: str) -> TransformationError:
@@ -56,8 +59,10 @@ class BatchTransformer(BaseTransformer):
         self._error_row_ids: set[str] = set()
 
     def _add_error(self, exception: Exception | dict, stage: str, row_id: str) -> None:
-        if len(self._errors) < MAX_ERRORS and row_id not in self._error_row_ids:
-            self._error_row_ids.add(row_id)
+        if row_id in self._error_row_ids:
+            return
+        self._error_row_ids.add(row_id)
+        if len(self._errors) < MAX_ERRORS:
             self._errors.append(_error(exception, stage, row_id))
 
     def transform(self, raw_nodes: Iterable[Any]) -> Generator[Document]:
@@ -115,4 +120,5 @@ class BatchTransformer(BaseTransformer):
 
         for result in results:
             result.errors = (self._errors + result.errors)[:MAX_ERRORS]
+            result.error_count = len(self._error_row_ids) + len(result.failed_ids)
         return results

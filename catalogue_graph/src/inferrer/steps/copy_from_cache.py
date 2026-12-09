@@ -119,7 +119,7 @@ def handler(
         processed_count=transformer.processed_count,
         copied_count=len(result.accepted_ids) + len(result.superseded_ids),
         changed_thumbnail_count=transformer.skipped_count,
-        failure_count=len(result.errors),
+        failure_count=result.error_count,
     )
     logger.info("Copy from cache complete", **report.model_dump(exclude_none=True))
     report.publish()

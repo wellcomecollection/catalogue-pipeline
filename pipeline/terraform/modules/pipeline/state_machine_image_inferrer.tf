@@ -171,7 +171,7 @@ module "image_inferrer" {
       Retry = concat(local.inference_lambda_retry, [
         # Timeouts, OOM and crashes. Copying a partition again is idempotent.
         {
-          ErrorEquals     = ["Lambda.Unknown"]
+          ErrorEquals     = ["Lambda.Unknown", "Sandbox.Timedout"]
           IntervalSeconds = 5
           MaxAttempts     = 1
         }

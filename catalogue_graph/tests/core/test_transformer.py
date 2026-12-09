@@ -53,6 +53,18 @@ class TestErrors:
         # Every rejected document is still counted, whatever the cap on errors.
         assert len(result.failed_ids) == 1_500
 
+    def test_every_error_is_counted_past_the_cap(self) -> None:
+        rows = [f"bad{i}" for i in range(1_500)] + [f"row{i}" for i in range(1_500)]
+
+        result = _RowTransformer(rows).stream_to(_RejectingSink())
+
+        assert result.error_count == 3_000
+
+    def test_a_run_without_errors_counts_none(self) -> None:
+        result = _RowTransformer(["row1", "row2"]).stream_to(ListSink())
+
+        assert result.error_count == 0
+
     def test_transform_errors_reach_every_sink(self) -> None:
         accepting = ListSink()
 
