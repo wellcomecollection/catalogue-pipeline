@@ -9,6 +9,10 @@ locals {
 module "pipeline" {
   source = "../modules/pipeline"
 
+  image_inference = {
+    use_cache = true
+  }
+
   # The FOLIO pipeline environment (wellcomecollection/platform#6534): its own
   # registry, graph and serverless Elasticsearch, so FOLIO ids are never minted
   # into the registry that production uses.
