@@ -61,6 +61,25 @@ resource "aws_iam_role_policy" "sync_cloudwatch" {
   policy = data.aws_iam_policy_document.sync_cloudwatch.json
 }
 
+# SNS: post the failed-records summary, only when it is enabled.
+data "aws_iam_policy_document" "sync_failure_notification" {
+  count = var.failure_notifications_enabled ? 1 : 0
+
+  statement {
+    effect    = "Allow"
+    actions   = ["sns:Publish"]
+    resources = [var.failure_notification_topic_arn]
+  }
+}
+
+resource "aws_iam_role_policy" "sync_failure_notification" {
+  count = var.failure_notifications_enabled ? 1 : 0
+
+  name   = "${var.namespace}-adapter-failure-notification"
+  role   = module.sync_lambda.lambda_role.name
+  policy = data.aws_iam_policy_document.sync_failure_notification[0].json
+}
+
 # S3 Tables: read Iceberg metadata and parquet data files from the managed bucket.
 data "aws_iam_policy_document" "sync_s3tables" {
   statement {

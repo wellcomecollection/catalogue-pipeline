@@ -85,12 +85,16 @@ def _extract_record(root: Record, *, deleted: bool) -> CanonicalRecord:
     # str after the guard); the remaining values are all the optional str | None fields.
     source_id = values.pop("source_id")
     if not source_id:
-        raise MappingError("Missing MARC 001 — cannot identify record")
+        raise MappingError(
+            "Missing MARC 001 — cannot identify record",
+            reason="Missing GUID (MARC 001)",
+        )
     try:
         _guid(source_id)
     except ValueError:
         raise MappingError(
-            f"MARC 001 is not a UUID, so no FOLIO id can be derived: {source_id!r}"
+            f"MARC 001 is not a UUID, so no FOLIO id can be derived: {source_id!r}",
+            reason="GUID (MARC 001) is not a UUID",
         ) from None
 
     return CanonicalRecord(
@@ -101,6 +105,20 @@ def _extract_record(root: Record, *, deleted: bool) -> CanonicalRecord:
 
 
 # ── lookup helper (mirrors the map → default → lookup chain) ─────────────────────
+
+
+# Failure reasons name the field and its MARC source but not the record's value,
+# so every record failing for the same cause groups together.
+def _capitalised(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _name(field: FieldMap) -> str:
+    return field.label or field.canonical or "mapped field"
+
+
+def _marc_ref(field: FieldMap) -> str:
+    return f" (MARC {field.marc})" if field.marc else ""
 
 
 def _resolve(field: FieldMap, rec: CanonicalRecord, ref: RefCache) -> str:
@@ -118,7 +136,8 @@ def _resolve(field: FieldMap, rec: CanonicalRecord, ref: RefCache) -> str:
     if field.required and not value:
         raise MappingError(
             f"Missing {field.label} (MARC {field.marc}) for source_id={rec.source_id}"
-            " — required, with no default to fall back on"
+            " — required, with no default to fall back on",
+            reason=f"Missing {_name(field)}{_marc_ref(field)}",
         )
     if field.location:
         value = (_folio_location(value) or "").strip()
@@ -133,7 +152,9 @@ def _resolve(field: FieldMap, rec: CanonicalRecord, ref: RefCache) -> str:
                 f"Unmapped {field.label} {value!r} (MARC {field.marc}) for"
                 f" source_id={rec.source_id} — add it to the mapping table,"
                 " which is the agreed vocabulary, rather than relying on the"
-                " tenant to know the raw AxC value"
+                " tenant to know the raw AxC value",
+                reason=f"{_capitalised(_name(field))} not in the agreed mapping table"
+                f"{_marc_ref(field)}",
             )
         if mapped is None and field.unmapped_to_default:
             value = ""  # falls through to the default below
@@ -141,12 +162,16 @@ def _resolve(field: FieldMap, rec: CanonicalRecord, ref: RefCache) -> str:
     if not value:
         value = field.default or ""
     if field.resolver is None:
-        raise MappingError(f"FieldMap {field.canonical!r} has no resolver")
+        raise MappingError(
+            f"FieldMap {field.canonical!r} has no resolver",
+            reason="Mapping configuration error",
+        )
     resolver: Callable[[str | None], str | None] = getattr(ref, field.resolver)
     uuid = resolver(value)
     if uuid is None:
         raise MappingError(
-            f"Unresolved {field.label} {value!r} — add it to the FOLIO tenant or fix the MARC"
+            f"Unresolved {field.label} {value!r} — add it to the FOLIO tenant or fix the MARC",
+            reason=f"{_capitalised(_name(field))} not found in FOLIO{_marc_ref(field)}",
         )
     return uuid
 
@@ -156,7 +181,10 @@ def _resolve(field: FieldMap, rec: CanonicalRecord, ref: RefCache) -> str:
 
 def build_instance(rec: CanonicalRecord, ref: RefCache) -> Instance:
     if not rec.title:
-        raise MappingError(f"Missing 245$a (title) for source_id={rec.source_id}")
+        raise MappingError(
+            f"Missing 245$a (title) for source_id={rec.source_id}",
+            reason="Missing title (MARC 245$a)",
+        )
     # AxC object_number (the (AltRefNo)-prefixed 035$a) becomes a "Local identifier"
     # on the instance. Absent when the record carries no (AltRefNo) 035$a — omit
     # identifiers entirely then.
@@ -203,7 +231,8 @@ def _item_status(rec: CanonicalRecord) -> Status:
     if name is None:
         raise MappingError(
             f"Unrecognised access category {category!r} for item status:"
-            " add it to ACCESS_ITEM_STATUS or fix the MARC"
+            " add it to ACCESS_ITEM_STATUS or fix the MARC",
+            reason="Unrecognised access category (MARC 506$f)",
         )
     return Status(name=name)
 
@@ -374,7 +403,8 @@ def _is_withheld(root: Record) -> bool:
     if extract_publish_to_web(root) is None:
         raise MappingError(
             "Missing or unrecognised 981$a (publish to web), so the record "
-            "cannot be told apart from a withheld one"
+            "cannot be told apart from a withheld one",
+            reason="Missing or unrecognised publish to web (MARC 981$a)",
         )
     return not is_publishable(root)
 
@@ -412,6 +442,21 @@ def unmapped_guid(xml_content: str) -> tuple[str, bool] | None:
         # MappingError is a ValueError: no marker, or no UUID to derive ids from.
         return None
     return source_id, withheld
+
+
+def object_number(xml_content: str | None) -> str | None:
+    """The record's object number (the (AltRefNo) 035$a), or None.
+
+    Never raises. It names records in failure reports, so a record too broken
+    to parse goes without one rather than failing the report.
+    """
+    if not xml_content:
+        return None
+    try:
+        value = extract(parse_xml(xml_content), MARC_SOURCE["object_number"])
+    except Exception:
+        return None
+    return (value or "").strip() or None
 
 
 def unflagged_guid(xml_content: str) -> str | None:

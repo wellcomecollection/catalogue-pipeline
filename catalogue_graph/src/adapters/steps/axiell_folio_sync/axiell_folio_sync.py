@@ -40,6 +40,12 @@ Environment variables (injected by Terraform):
                            targets the sandbox, and reaching it needs the Lambda
                            VPC-attached to the sandbox subnet (see
                            docs/axiell-folio-sync-lambda-dev-instance.md).
+  FAILURE_NOTIFICATION_TOPIC_ARN
+                           Chatbot SNS topic for the failed-records summary.
+                           Unset means no summary is posted
+  FAILURE_NOTIFICATION_SLACK_GROUP_ID
+                           Slack user group the summary mentions. Unset
+                           mentions no one
 
 For local runs, OKAPI_URL / OKAPI_TENANT / OKAPI_USERNAME / OKAPI_PASSWORD
 override the corresponding SSM fields (and skip SSM if all are set).
@@ -55,6 +61,7 @@ from typing import Any
 import structlog
 
 from adapters.steps.axiell_folio_sync.axiell_adapter_read import read_rows
+from adapters.steps.axiell_folio_sync.failure_notifier import FailureNotifier
 from adapters.steps.axiell_folio_sync.folio import RefCache
 from adapters.steps.axiell_folio_sync.folio.okapi import (
     load_okapi_config,
@@ -155,6 +162,9 @@ def handler(
         event.hard_delete if event.hard_delete is not None else env_hard_delete
     )
     manifest_bucket = os.environ.get("MANIFEST_S3_BUCKET")
+    # Unset means no failure summary is posted.
+    failure_topic = os.environ.get("FAILURE_NOTIFICATION_TOPIC_ARN")
+    failure_group = os.environ.get("FAILURE_NOTIFICATION_SLACK_GROUP_ID")
 
     okapi = load_okapi_config(folio_target)
     # Logged so a run's manifest can always be tied back to the instance it hit.
@@ -199,6 +209,11 @@ def handler(
         deletions=deletions,
         tombstones=tombstones,
         hard_delete=hard_delete,
+        failure_notifier=(
+            FailureNotifier(failure_topic, slack_group_id=failure_group)
+            if failure_topic
+            else None
+        ),
     )
 
 

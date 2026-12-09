@@ -11,12 +11,13 @@ import os
 import ssl
 
 from .client import FolioClient, FolioError
-from .inventory_client import FolioInventoryClient
+from .inventory_client import FolioHttpError, FolioInventoryClient
 from .okapi_auth import OkapiAuth, OkapiLoginError
 
 __all__ = [
     "FolioClient",
     "FolioError",
+    "FolioHttpError",
     "FolioInventoryClient",
     "OkapiAuth",
     "OkapiLoginError",

@@ -119,9 +119,13 @@ resource "aws_iam_role_policy" "state_machine" {
   policy = data.aws_iam_policy_document.state_machine.json
 }
 
+# A run that fails or times out writes no report to S3, because the report is
+# published when the run finishes, so this log group is the only record of it.
+# The Lambda's own logs are forwarded to Elastic and kept a day in CloudWatch.
+# 30 days leaves room to notice a failure after a quiet spell.
 resource "aws_cloudwatch_log_group" "state_machine" {
   name              = "/aws/stepfunctions/${var.namespace}-adapter-pipeline"
-  retention_in_days = 14
+  retention_in_days = 30
 }
 
 resource "aws_sfn_state_machine" "state_machine" {

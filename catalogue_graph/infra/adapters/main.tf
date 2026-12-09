@@ -130,9 +130,18 @@ module "axiell_folio_sync" {
   # with Collection Information (wellcomecollection/platform#6833).
   hard_delete_default = true
 
-  # The Lambda maximum. Records are written one at a time, and a timed-out run
-  # is retried from the start, so the default of 300 leaves too little room
-  # for the larger changesets a 15-minute harvest produces. A bulk change of
-  # thousands of records still needs batching, not a longer timeout.
+  # The Lambda maximum. Records are written one at a time, so the default of
+  # 300 leaves too little room for the larger changesets a 15-minute harvest
+  # produces. A run that times out is not retried: the execution fails and
+  # alarms (see the module's state machine). A bulk change of thousands of
+  # records still needs batching, not a longer timeout.
   lambda_timeout_seconds = 900
+
+  # Execution failures notify the platform channel, as the adapters' do.
+  alarm_topic_arn = data.terraform_remote_state.monitoring.outputs.chatbot_topic_arn
+
+  # The failed-records summary goes to Collection Information's channel (see
+  # axiell_folio_sync_notifications.tf).
+  failure_notifications_enabled  = true
+  failure_notification_topic_arn = aws_sns_topic.axiell_folio_sync_failures.arn
 }

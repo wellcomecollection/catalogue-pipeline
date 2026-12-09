@@ -26,6 +26,9 @@ class UpsertError(BaseModel):
 
     type: str
     detail: str
+    # The cause without the record's own values, for grouping failures. See
+    # failures.reason_for_exception.
+    reason: str | None = None
 
 
 class UpsertResult(BaseModel):

@@ -12,18 +12,26 @@ https://github.com/wellcomecollection/docs/tree/main/rfcs/090-axiell-folio-sync
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, cast
 
 import structlog
 
 from adapters.steps.axiell_folio_sync.axiell_adapter_read import TombstonedGuid
+from adapters.steps.axiell_folio_sync.failures import (
+    EMPTY_CONTENT,
+    UNREADABLE_RECORD,
+)
 from adapters.steps.axiell_folio_sync.folio import FolioInventoryOps, RefCache
 from adapters.steps.axiell_folio_sync.mapping import (
     MappingError,
     select_and_build,
     unflagged_guid,
     unmapped_guid,
+)
+from adapters.steps.axiell_folio_sync.mapping import (
+    object_number as read_object_number,
 )
 from adapters.steps.axiell_folio_sync.models import (
     AxiellFolioSyncEvent,
@@ -37,6 +45,7 @@ from adapters.steps.axiell_folio_sync.models import (
 from adapters.steps.axiell_folio_sync.report import AxiellFolioSyncReport
 from adapters.steps.axiell_folio_sync.results import (
     GuidCascadeResult,
+    UpsertError,
     UpsertResult,
 )
 from adapters.steps.axiell_folio_sync.upsert import (
@@ -62,7 +71,14 @@ def utc_now_iso() -> str:
 
 
 def _build_error(
-    source_id: str, changeset_id: str, stage: str, error: str | list[dict[str, Any]]
+    source_id: str,
+    changeset_id: str,
+    stage: str,
+    error: str | list[dict[str, Any]],
+    *,
+    reason: str | None,
+    record_id: str,
+    object_number: str | None = None,
 ) -> SyncErrorEntry:
     """Construct a per-row error entry for the run report."""
     return SyncErrorEntry(
@@ -71,7 +87,15 @@ def _build_error(
         stage=stage,
         error=error,
         timestamp=utc_now_iso(),
+        reason=reason,
+        record_id=record_id,
+        object_number=object_number,
     )
+
+
+def _first_reason(errors: list[UpsertError]) -> str | None:
+    """The reason of the error that stopped the write: the first recorded."""
+    return next((error.reason for error in errors if error.reason), None)
 
 
 # Maps an entity action to its plural count key. "suppress" -> "suppressed"
@@ -122,6 +146,7 @@ def _run_reconcile_deletions(
     *,
     dry_run: bool,
     hard_delete: bool,
+    content_by_record_id: dict[str, str | None] | None = None,
 ) -> tuple[list[SyncDeletionEntry], int]:
     """Action each target GUID's FOLIO records (item → holdings → instance).
 
@@ -132,6 +157,10 @@ def _run_reconcile_deletions(
     Returns the manifest entries for every GUID that actioned at least one entity
     (including partial cascades that then errored), and the count of GUIDs that
     errored.
+
+    ``content_by_record_id`` holds the content of the rows the run read. A
+    superseded GUID's record is normally among them, under its new GUID, so a
+    failed cascade can still name the record by its object number.
     """
     action_by_guid = delete_by_guid if hard_delete else suppress_by_guid
     stage = "delete" if hard_delete else "suppress"
@@ -146,6 +175,8 @@ def _run_reconcile_deletions(
         if _record_cascade(
             result,
             record_id=target.record_id,
+            object_number=getattr(target, "object_number", None),
+            content=(content_by_record_id or {}).get(target.record_id),
             changeset_id=target.changeset_id,
             reason=reason,
             stage=stage,
@@ -188,6 +219,8 @@ def _record_cascade(
     record_id: str,
     changeset_id: str,
     reason: DeletionReason,
+    object_number: str | None = None,
+    content: str | None = None,
     stage: str,
     counts: dict[str, int],
     entries: list[SyncDeletionEntry],
@@ -231,6 +264,10 @@ def _record_cascade(
                 changeset_id,
                 stage,
                 [e.model_dump() for e in result.errors],
+                reason=_first_reason(result.errors),
+                record_id=record_id,
+                # Read from the content only now, as it means parsing it again.
+                object_number=object_number or read_object_number(content),
             )
         )
 
@@ -263,6 +300,7 @@ def run_sync(
     deletions: list[SupersededGuid] | None = None,
     tombstones: list[TombstonedGuid] | None = None,
     hard_delete: bool = False,
+    failure_notifier: Callable[[AxiellFolioSyncReport], None] | None = None,
 ) -> AxiellFolioSyncResponse:
     """Select, map, and upsert pre-read adapter rows to FOLIO.
 
@@ -288,6 +326,9 @@ def run_sync(
 
     ``folio_account`` is the FOLIO user the run authenticates as. It goes in the
     report so its activity log names who made each write.
+
+    ``failure_notifier`` is given the finished report, to summarise any failed
+    records (see ``failure_notifier.FailureNotifier``). It must not raise.
     """
     logger.info(
         "axiell_folio_sync start",
@@ -365,7 +406,14 @@ def run_sync(
             total_errors += 1
             logger.warning("empty_content", source_id=source_id)
             errors_list.append(
-                _build_error(source_id, changeset_id, "scan", "empty_content")
+                _build_error(
+                    source_id,
+                    changeset_id,
+                    "scan",
+                    "empty_content",
+                    reason=EMPTY_CONTENT,
+                    record_id=source_id,
+                )
             )
             continue
 
@@ -379,7 +427,15 @@ def run_sync(
             total_errors += 1
             logger.warning("mapping_error", source_id=source_id, error=str(exc))
             errors_list.append(
-                _build_error(source_id, changeset_id, "mapping", str(exc))
+                _build_error(
+                    source_id,
+                    changeset_id,
+                    "mapping",
+                    str(exc),
+                    reason=exc.reason,
+                    record_id=source_id,
+                    object_number=read_object_number(row["content"]),
+                )
             )
             # FOLIO still holds the last good sync, which may now be wrong
             # (closed or withheld since), so it is hidden until the record maps.
@@ -405,6 +461,7 @@ def run_sync(
                     record_id=source_id,
                     changeset_id=changeset_id,
                     reason="unmapped",
+                    content=row["content"],
                     stage="suppress",
                     counts=counts,
                     entries=unflagged_entries,
@@ -416,7 +473,15 @@ def run_sync(
             total_errors += 1
             logger.warning("selection_error", source_id=source_id, error=str(exc))
             errors_list.append(
-                _build_error(source_id, changeset_id, "selection", str(exc))
+                _build_error(
+                    source_id,
+                    changeset_id,
+                    "selection",
+                    str(exc),
+                    reason=UNREADABLE_RECORD,
+                    record_id=source_id,
+                    object_number=read_object_number(row["content"]),
+                )
             )
             continue
 
@@ -471,6 +536,7 @@ def run_sync(
                 record_id=source_id,
                 changeset_id=changeset_id,
                 reason="unflagged",
+                content=row["content"],
                 stage="suppress",
                 counts=counts,
                 entries=unflagged_entries,
@@ -499,6 +565,9 @@ def run_sync(
                     changeset_id,
                     "upsert",
                     [e.model_dump() for e in result.errors],
+                    reason=_first_reason(result.errors),
+                    record_id=source_id,
+                    object_number=read_object_number(row["content"]),
                 ).model_copy(
                     update={
                         "instance_action": result.instance.action,
@@ -552,6 +621,7 @@ def run_sync(
         errors_list,
         dry_run=dry_run,
         hard_delete=hard_delete,
+        content_by_record_id={cast(str, row["id"]): row.get("content") for row in rows},
     )
     # Fold both passes into the totals symmetrically: previously only deletion
     # *errors* counted, so total_records (= successful + errors) silently dropped
@@ -578,6 +648,8 @@ def run_sync(
         publish_to_s3=bool(manifest_bucket),
     )
     report.publish()
+    if failure_notifier is not None:
+        failure_notifier(report)
     manifest_path = report.s3_uri if manifest_bucket else None
 
     logger.info(

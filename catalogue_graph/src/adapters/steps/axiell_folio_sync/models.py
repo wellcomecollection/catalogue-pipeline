@@ -55,6 +55,13 @@ class SyncErrorEntry(BaseModel):
     stage: str
     error: str | list[dict[str, Any]]
     timestamp: str
+    # The cause without the record's own values, so failures with the same
+    # cause group together. Optional so older reports still load.
+    reason: str | None = None
+    # The Axiell record, and its object number, which is how staff find it in
+    # Collections. source_id is the GUID for a suppress or delete.
+    record_id: str | None = None
+    object_number: str | None = None
     # A failed upsert's writes before the failure, and any records it rolled
     # back. Set only for the upsert stage.
     instance_action: str | None = None

@@ -109,6 +109,31 @@ variable "trigger_window" {
   default = null
 }
 
+variable "alarm_topic_arn" {
+  description = "SNS topic the state machine alarms notify: the platform chatbot topic"
+  type        = string
+}
+
+# Off until Collection Information agree a channel. Set it to a Chatbot SNS
+# topic to post a summary of the records each run failed to write.
+variable "failure_notifications_enabled" {
+  description = "Post the failed-records summary to failure_notification_topic_arn. A flag rather than a null check on the ARN, which is unknown at plan time when the topic is created alongside."
+  type        = bool
+  default     = false
+}
+
+variable "failure_notification_topic_arn" {
+  description = "Chatbot SNS topic for the failed-records summary. Used only when failure_notifications_enabled is true."
+  type        = string
+  default     = null
+}
+
+variable "failure_notification_slack_group_id" {
+  description = "Slack user group id (S...) the failed-records summary mentions. Null mentions no one."
+  type        = string
+  default     = null
+}
+
 variable "max_sync_retries" {
   description = "Maximum number of retry attempts for Lambda invocation in the Step Function"
   type        = number
