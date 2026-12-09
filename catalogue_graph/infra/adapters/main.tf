@@ -140,7 +140,8 @@ module "axiell_folio_sync" {
   # Execution failures notify the platform channel, as the adapters' do.
   alarm_topic_arn = data.terraform_remote_state.monitoring.outputs.chatbot_topic_arn
 
-  # The failed-records summary goes to the same channel until Collection
-  # Information have a channel of their own.
-  failure_notification_topic_arn = data.terraform_remote_state.monitoring.outputs.chatbot_topic_arn
+  # The failed-records summary goes to Collection Information's channel (see
+  # axiell_folio_sync_notifications.tf).
+  failure_notifications_enabled  = true
+  failure_notification_topic_arn = aws_sns_topic.axiell_folio_sync_failures.arn
 }

@@ -148,7 +148,7 @@ Environment variables (injected by Terraform in Lambda):
 | `MANIFEST_S3_BUCKET` | Bucket for JSON run reports                                          |
 | `DRY_RUN`            | Default dry-run behaviour (`true` unless overridden by the event)    |
 | `HARD_DELETE`        | Delete rather than suppress in Pass 2 (`false` in code, `true` in Terraform; the event overrides) |
-| `FAILURE_NOTIFICATION_TOPIC_ARN` | Chatbot SNS topic for the failed-records summary; unset (Terraform `failure_notification_topic_arn` null) posts nothing |
+| `FAILURE_NOTIFICATION_TOPIC_ARN` | Chatbot SNS topic for the failed-records summary; unset (Terraform `failure_notifications_enabled` false) posts nothing |
 | `FAILURE_NOTIFICATION_SLACK_GROUP_ID` | Slack user group the summary mentions (Terraform `failure_notification_slack_group_id`); unset mentions no one |
 
 For local runs, `OKAPI_URL` / `OKAPI_TENANT` / `OKAPI_USERNAME` / `OKAPI_PASSWORD` override the corresponding SSM
@@ -196,9 +196,10 @@ Axiell record id and, where the record has one, its object number, which is how 
 
 When `FAILURE_NOTIFICATION_TOPIC_ARN` is set, a run that wrote to FOLIO and had failures posts a summary through that
 Chatbot topic (`failure_notifier.py`): the failures grouped by reason, largest first, with a count for each, up to 10
-records under each reason and up to 10 reasons, and a link to the run report for the full list. With
-`FAILURE_NOTIFICATION_SLACK_GROUP_ID` set, it opens by mentioning that Slack user group, so Collection Information are
-notified in the platform channel the summary is posted to. Dry runs post nothing.
+records under each reason and up to 10 reasons, and a link to the run report for the full list. Terraform sends it to
+Collection Information's channel, `#collection-info-sync-notifications` (`infra/adapters/axiell_folio_sync_notifications.tf`).
+With `FAILURE_NOTIFICATION_SLACK_GROUP_ID` set, it opens by mentioning that Slack user group, for a channel where they
+would not otherwise be notified. Dry runs post nothing.
 Posting never fails the run: an error there is logged, because failing the run after its writes would make Step
 Functions retry the whole changeset.
 

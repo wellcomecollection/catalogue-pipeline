@@ -116,8 +116,14 @@ variable "alarm_topic_arn" {
 
 # Off until Collection Information agree a channel. Set it to a Chatbot SNS
 # topic to post a summary of the records each run failed to write.
+variable "failure_notifications_enabled" {
+  description = "Post the failed-records summary to failure_notification_topic_arn. A flag rather than a null check on the ARN, which is unknown at plan time when the topic is created alongside."
+  type        = bool
+  default     = false
+}
+
 variable "failure_notification_topic_arn" {
-  description = "Chatbot SNS topic for the failed-records summary. Null posts nothing."
+  description = "Chatbot SNS topic for the failed-records summary. Used only when failure_notifications_enabled is true."
   type        = string
   default     = null
 }

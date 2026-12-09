@@ -61,9 +61,9 @@ resource "aws_iam_role_policy" "sync_cloudwatch" {
   policy = data.aws_iam_policy_document.sync_cloudwatch.json
 }
 
-# SNS: post the failed-records summary, only when a topic is set.
+# SNS: post the failed-records summary, only when it is enabled.
 data "aws_iam_policy_document" "sync_failure_notification" {
-  count = var.failure_notification_topic_arn != null ? 1 : 0
+  count = var.failure_notifications_enabled ? 1 : 0
 
   statement {
     effect    = "Allow"
@@ -73,7 +73,7 @@ data "aws_iam_policy_document" "sync_failure_notification" {
 }
 
 resource "aws_iam_role_policy" "sync_failure_notification" {
-  count = var.failure_notification_topic_arn != null ? 1 : 0
+  count = var.failure_notifications_enabled ? 1 : 0
 
   name   = "${var.namespace}-adapter-failure-notification"
   role   = module.sync_lambda.lambda_role.name
