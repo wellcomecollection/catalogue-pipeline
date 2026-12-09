@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 
 import config
-from ingestor.models.augmented.image import BaseImage
+from ingestor.models.augmented.image import BaseImage, InferredData
 from models.events import BasePipelineEvent
 from models.find_work import FindWorkEvent as BaseFindWorkEvent
 from models.find_work import FindWorkRefsResult as BaseFindWorkRefsResult
@@ -32,8 +32,21 @@ class CacheSnapshotIds(BaseModel):
     image_properties: int
 
 
+class CachedInference(BaseModel):
+    """The inferred data the cache holds for one image, with the thumbnail it was
+    inferred from."""
+
+    inferred_data: InferredData
+    thumbnail_url: str
+    thumbnail_sha256: str
+    inferred_time: AwareDatetime
+
+
 class CopyFromCacheEvent(BasePipelineEvent):
-    cache_snapshot_ids: CacheSnapshotIds
+    """A partition of cached image ids for one copy task to augment from the cache."""
+
+    # The snapshots find work read. Without them, the tables' current snapshots are read.
+    cache_snapshot_ids: CacheSnapshotIds | None = None
 
 
 class CommitCacheEvent(BasePipelineEvent):

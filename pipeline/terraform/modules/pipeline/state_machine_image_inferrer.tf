@@ -1,6 +1,7 @@
 # Scheduled image inference on the shared find_work_state_machine module:
 # FindWork partitions the images modified in the window, and each partition
-# runs as an EC2 inference task (runTask.waitForTaskToken).
+# runs as an EC2 inference task (runTask.waitForTaskToken). With the inference
+# cache in use, images whose inferred data is cached are copied from it first.
 #
 # This is the sole image inferrer; it replaced the retired SQS-driven Scala
 # service. (The unified_pipeline_lambda ECR data source is declared in locals.tf.)
@@ -40,6 +41,20 @@ locals {
       MaxAttempts     = 3
       BackoffRate     = 2.0
       JitterStrategy  = "FULL"
+    }
+  ]
+
+  inference_lambda_retry = [
+    {
+      ErrorEquals = [
+        "Lambda.ServiceException",
+        "Lambda.AWSLambdaException",
+        "Lambda.SdkClientException",
+        "Lambda.TooManyRequestsException",
+      ]
+      IntervalSeconds = 2
+      MaxAttempts     = 3
+      BackoffRate     = 2.0
     }
   ]
 }
@@ -136,6 +151,34 @@ module "image_inferrer" {
     }
   }
 
+  # With the cache in use, the images whose inferred data is cached are copied
+  # from the cache before the inference tasks run.
+  before_partitions_map = var.image_inference.use_cache ? {
+    name              = "CopyFromCache"
+    items_key         = "copy_partitions"
+    max_concurrency   = 5
+    worker_state_name = "CopyPartitionFromCache"
+    worker_state = {
+      Type     = "Task"
+      Resource = "arn:aws:states:::lambda:invoke"
+      Arguments = {
+        FunctionName = module.inference_cache_copy_lambda[0].lambda_arn
+        Payload      = "{% $states.input %}"
+      }
+      # The Map output holds the result of every partition, and a full invoke
+      # response for each could pass the 256 KB state limit.
+      Output = {}
+      Retry = concat(local.inference_lambda_retry, [
+        # Timeouts, OOM and crashes. Copying a partition again is idempotent.
+        {
+          ErrorEquals     = ["Lambda.Unknown", "Sandbox.Timedout"]
+          IntervalSeconds = 5
+          MaxAttempts     = 1
+        }
+      ])
+    }
+  } : null
+
   # With the cache in use, the rows the tasks staged are appended to the cache
   # tables once every partition has finished.
   after_partitions_state = var.image_inference.use_cache ? {
@@ -146,23 +189,14 @@ module "image_inferrer" {
       Arguments = {
         FunctionName = module.inference_cache_commit_lambda[0].lambda_arn
       }
-      Retry = [
-        {
-          ErrorEquals = [
-            "Lambda.ServiceException",
-            "Lambda.AWSLambdaException",
-            "Lambda.SdkClientException",
-            "Lambda.TooManyRequestsException",
-          ]
-          IntervalSeconds = 2
-          MaxAttempts     = 3
-          BackoffRate     = 2.0
-        }
-      ]
+      Retry = local.inference_lambda_retry
     }
   } : null
 
-  worker_lambda_arns = module.inference_cache_commit_lambda[*].lambda_arn
+  worker_lambda_arns = concat(
+    module.inference_cache_copy_lambda[*].lambda_arn,
+    module.inference_cache_commit_lambda[*].lambda_arn,
+  )
 
   state_machine_policies = {
     "inference_manager_ecs_task_invoke_policy" = module.inference_manager_ecs_task.invoke_policy_document

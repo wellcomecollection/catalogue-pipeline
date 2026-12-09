@@ -136,3 +136,53 @@ resource "aws_iam_role_policy" "inference_cache_commit" {
   role   = module.inference_cache_commit_lambda[0].lambda_role_name
   policy = data.aws_iam_policy_document.inference_cache_commit.json
 }
+
+# The copy step of the image inferrer state machine, which writes augmented
+# documents for the images whose inferred data is cached.
+module "inference_cache_copy_lambda" {
+  count  = var.image_inference.use_cache ? 1 : 0
+  source = "../pipeline_lambda"
+
+  service_name = "image-inference-cache-copy"
+  description  = "Writes augmented image documents from the rows of the inference cache tables."
+
+  pipeline_date       = var.pipeline_date
+  ecr_repository_name = data.aws_ecr_repository.unified_pipeline_lambda.name
+
+  image_config = {
+    command = ["inferrer.steps.copy_from_cache.lambda_handler"]
+  }
+
+  memory_size = 2048
+  timeout     = 900
+
+  environment_variables = merge(
+    {
+      S3_TABLES_BUCKET = local.infra_critical.catalogue_pipeline_table_bucket_name
+    },
+    local.image_inference_env_vars,
+  )
+
+  vpc_config = {
+    subnet_ids = local.network_config.subnets
+    security_group_ids = [
+      local.network_config.ec_privatelink_security_group_id,
+      aws_security_group.egress.id,
+    ]
+  }
+}
+
+data "aws_iam_policy_document" "inference_cache_copy" {
+  source_policy_documents = [
+    data.aws_iam_policy_document.inference_manager_pipeline_storage_secret_read.json,
+    data.aws_iam_policy_document.inference_manager_s3_read.json,
+    data.aws_iam_policy_document.inference_cache_read.json,
+    data.aws_iam_policy_document.inference_manager_cloudwatch_write.json,
+  ]
+}
+
+resource "aws_iam_role_policy" "inference_cache_copy" {
+  count  = var.image_inference.use_cache ? 1 : 0
+  role   = module.inference_cache_copy_lambda[0].lambda_role_name
+  policy = data.aws_iam_policy_document.inference_cache_copy.json
+}

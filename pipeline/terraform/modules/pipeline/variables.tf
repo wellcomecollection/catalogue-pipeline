@@ -165,14 +165,10 @@ variable "image_inference" {
     - `model_identity`, `palette_encoder_version`: the feature model and the palette encoder the
       date uses.
     - `use_cache`: find work splits the images by the inference cache, reading the rows of those
-      versions, the inference manager stages its new rows for the cache in S3, and a commit step
-      appends them to the cache tables.
+      versions. A copy step writes the cached images from those rows. The inference manager infers
+      the rest and stages its new rows for the cache in S3, and a commit step appends them to the
+      cache tables.
   EOT
-
-  validation {
-    condition     = !var.image_inference.use_cache
-    error_message = "use_cache cannot be enabled until the image inferrer has a copy step for cached images."
-  }
 }
 
 variable "elastic_vpce_security_group_id" {

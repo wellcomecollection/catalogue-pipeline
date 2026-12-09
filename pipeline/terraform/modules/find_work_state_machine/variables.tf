@@ -61,6 +61,18 @@ variable "worker_state" {
   description = "ASL Task state that processes one partition ref, passed without Catch or End (the module appends both)."
 }
 
+variable "before_partitions_map" {
+  type = object({
+    name              = string
+    items_key         = string
+    max_concurrency   = number
+    worker_state_name = string
+    worker_state      = any
+  })
+  default     = null
+  description = "Optional Map that runs before the partitions Map, over the partition refs under `items_key` of the find-work output. `worker_state` is an ASL Task state passed without Catch or End (the module appends both). Its failed partitions count towards the failure check."
+}
+
 variable "after_partitions_state" {
   type = object({
     name  = string
