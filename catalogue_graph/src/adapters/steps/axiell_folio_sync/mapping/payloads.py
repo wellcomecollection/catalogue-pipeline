@@ -81,6 +81,8 @@ class Item(BaseModel):
     materialType: IdRef
     permanentLoanType: IdRef
     permanentLocation: IdRef
+    # From 876$p. None is dropped from the payload, keeping any barcode in FOLIO.
+    barcode: str | None = None
     # Typed notes: the Axiell Current Location and Axiell Normal Location notes.
     # The upsert replaces notes of those types and keeps every other note.
     notes: list[Note] | None = None

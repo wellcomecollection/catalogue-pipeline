@@ -14,7 +14,7 @@ Holdings record, and an Item. It does this through the FOLIO Inventory API.
 | MARC extraction primitive | `src/adapters/steps/axiell_folio_sync/mapping/marc.py` |
 | Payload contracts | `src/adapters/steps/axiell_folio_sync/mapping/payloads.py` |
 
-Mapping version: **3.6.0** (`config.VERSION`), stamped into every payload's
+Mapping version: **3.7.0** (`config.VERSION`), stamped into every payload's
 `meta` block so you can tell which rules produced a given record.
 
 ## What gets synced
@@ -162,6 +162,7 @@ Built by `build_item` in `builders.py`, against the `payloads.Item` contract.
 | `materialType.id` | Material-type UUID | MARC `655 $a`, via `resolve_material_type` | Uses the normalization table below. No default: an absent or unmapped category fails the record. |
 | `permanentLoanType.id` | Loan-type UUID | MARC `540 $a` (use restriction), via `USE_RESTRICTION_LOAN_TYPE` and `resolve_loan_type` (default `Unavailable`) | See the loan type table below. An absent or unlisted term takes the default rather than failing the record. |
 | `permanentLocation.id` | FOLIO location UUID | MARC `984 $b` (AxC **normal** location), via `resolve_location` | Same source and rules as the holdings location above, so the two always agree. |
+| `barcode` | The record's own barcode | MARC `876 $p` | Not a location barcode. When absent it is left out of the payload, so a barcode set in FOLIO is kept. FOLIO requires barcodes to be unique across the tenant, so a duplicate is refused and fails the record. |
 | `notes[]` | `Axiell Current Location` note: `<852 $b>` | MARC `852 $b`, or `unknown` when absent | A typed item note, `staffOnly: false`, so the FOLIO enrichment endpoint can read it. The note type is resolved via `resolve_item_note_type` and must exist in the tenant; an unknown type fails the record. Always written. On update the upsert replaces every existing note of this type and keeps notes of other types. |
 | `notes[]` | `Axiell Normal Location` note: `<984 $b>` | MARC `984 $b` | Same rules as the current location note. The raw AxC value, not the resolved FOLIO location. Never absent, because `984 $b` is required. |
 | `administrativeNotes[]` | `"Axiell Current Location: <852 $b>"` | MARC `852 $b`, or `unknown` when absent | Keeps the raw AxC current location as an administrative note as well as the typed note. The label is in the string because an administrative note carries no type, and is also what the upsert matches on to reclaim the note. Always written, so an update cannot leave a stale location behind. |
@@ -394,6 +395,7 @@ Taken from `config.FIELDS`.
 | `normal_location` | `984$b` | holdings/item permanent location, Axiell Normal Location item note |
 | `access_category` | `506$f` | item status, access statistical code |
 | `use_restriction` | `540$a` | item permanent loan type, access statistical code |
+| `barcode` | `876$p` | item barcode |
 | record selection | `351$c` | must be `ITEM` |
 | harvest flag | `980$a` | must be present and non-empty |
 
@@ -407,4 +409,4 @@ Taken from `config.FIELDS`.
   `src/adapters/steps/axiell_folio_sync/mapping/csv_export.py` (see
   [the CSVs' README](axiell-folio-mappings/README.md))
 
-Mapping version: `3.6.0` (`config.VERSION`).
+Mapping version: `3.7.0` (`config.VERSION`).

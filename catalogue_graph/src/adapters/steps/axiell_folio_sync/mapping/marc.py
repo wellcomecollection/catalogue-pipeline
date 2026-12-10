@@ -57,6 +57,8 @@ class CanonicalRecord:
     # (Online request, By appointment, ...). Feeds the item's permanent loan
     # type; see config.USE_RESTRICTION_LOAN_TYPE.
     use_restriction: str | None = None
+    # 876$p: the record's own barcode, not a location barcode. Feeds item.barcode.
+    barcode: str | None = None
     deleted: bool = False
 
 

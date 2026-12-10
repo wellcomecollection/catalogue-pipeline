@@ -672,3 +672,38 @@ def test_the_three_failure_modes_are_distinguishable() -> None:
             _record_with_category("Archives - Non-digital"),
             NoMaterialTypes(),  # type: ignore[arg-type]
         )
+
+
+# ── barcode ─────────────────────────────────────────────────────────────────────
+
+
+def _item_with_876(subfields: str) -> Item:
+    record = _item_record().replace(
+        "</record>", f"<datafield tag='876'>{subfields}</datafield></record>"
+    )
+    mapped = select_and_build(record, FakeRefCache())  # type: ignore[arg-type]
+    assert mapped is not None
+    return mapped.item
+
+
+def test_barcode_is_read_from_876p() -> None:
+    item = _item_with_876("<subfield code='p'>B0123456</subfield>")
+
+    assert item.barcode == "B0123456"
+    assert item.model_dump(exclude_none=True)["barcode"] == "B0123456"
+
+
+@pytest.mark.parametrize(
+    "subfields",
+    ["", "<subfield code='p'>  </subfield>", "<subfield code='a'>B0123456</subfield>"],
+)
+def test_no_barcode_is_left_out_of_the_payload(subfields: str) -> None:
+    """Omitted rather than sent empty, so the upsert keeps a barcode set in FOLIO."""
+    item = _item_with_876(subfields)
+
+    assert item.barcode is None
+    assert "barcode" not in item.model_dump(exclude_none=True)
+
+
+def test_a_record_without_876_has_no_barcode() -> None:
+    assert _build_item().barcode is None

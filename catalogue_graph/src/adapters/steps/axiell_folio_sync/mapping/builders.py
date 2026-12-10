@@ -310,6 +310,7 @@ def build_item(rec: CanonicalRecord, ref: RefCache) -> Item:
         status=_item_status(rec),
         permanentLoanType=IdRef(id=_resolve(LOAN_TYPE_FIELD, rec, ref)),
         permanentLocation=IdRef(id=_resolve(NORMAL_LOCATION_FIELD, rec, ref)),
+        barcode=rec.barcode,
         # The AxC current location is also kept as an administrative note, an
         # internal audit trail of where the item actually is, alongside the typed
         # note in `notes`. The label is part of the string because an
