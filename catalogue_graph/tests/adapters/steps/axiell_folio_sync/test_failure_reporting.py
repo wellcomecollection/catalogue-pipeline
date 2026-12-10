@@ -23,12 +23,17 @@ from adapters.steps.axiell_folio_sync.failure_notifier import (
     build_failure_message,
 )
 from adapters.steps.axiell_folio_sync.failure_report import (
+    NEXT_STEP,
+    PLATFORM_NEXT_STEP,
     failure_csv_key,
     failure_report_key,
     render_failure_csv,
     render_failure_report,
 )
-from adapters.steps.axiell_folio_sync.failures import reason_for_exception
+from adapters.steps.axiell_folio_sync.failures import (
+    is_about_the_record,
+    reason_for_exception,
+)
 from adapters.steps.axiell_folio_sync.mapping import object_number
 from adapters.steps.axiell_folio_sync.models import (
     AxiellFolioSyncEvent,
@@ -413,6 +418,11 @@ def test_message_links_to_the_html_report_when_written() -> None:
 def test_html_report_lists_every_failed_record_by_reason() -> None:
     errors = [_error(n, "Missing normal location (MARC 984$b)") for n in range(25)]
     errors.append(_error(100, "Bad <title> & more", "MS.100"))
+    # The detail is FOLIO's raw response text, the value most likely to hold
+    # markup.
+    refused = _error(101, "FOLIO refused to create the item (422)")
+    refused.error = "<b>refused</b> <script>alert(1)</script>"
+    errors.append(refused)
 
     page = render_failure_report(_report(errors))
 
@@ -425,6 +435,11 @@ def test_html_report_lists_every_failed_record_by_reason() -> None:
     assert "Bad &lt;title&gt; &amp; more (1 record)" in page
     assert "<td>MS.100</td>" in page
     assert "<title>" not in page.split("</title>", 1)[1]
+    assert (
+        "<pre>&lt;b&gt;refused&lt;/b&gt; &lt;script&gt;alert(1)&lt;/script&gt;</pre>"
+        in page
+    )
+    assert "<b>" not in page and "<script>" not in page
 
 
 def test_message_links_to_the_page_and_the_csv() -> None:
@@ -441,6 +456,59 @@ def test_message_links_to_the_page_and_the_csv() -> None:
     assert last_line.startswith("<https://s3.console.aws.amazon.com/")
     assert "20261207T1000.failures.html|See all the failed records> or <" in last_line
     assert last_line.endswith("20261207T1000.failures.csv|Download them as CSV>")
+
+
+@pytest.mark.parametrize(
+    ("reasons", "expected"),
+    [
+        (["Missing title (MARC 245$a)"], [NEXT_STEP]),
+        # A FOLIO outage: no record needs editing, so none is asked for.
+        (
+            [
+                "Could not reach FOLIO",
+                "FOLIO server error (503) trying to create the item",
+                "Unexpected error: error",
+                "Mapping configuration error",
+            ],
+            [PLATFORM_NEXT_STEP],
+        ),
+        (
+            ["Missing title (MARC 245$a)", "Could not reach FOLIO"],
+            [NEXT_STEP, PLATFORM_NEXT_STEP],
+        ),
+        # A FOLIO refusal can be about the record, such as a duplicate barcode.
+        (["FOLIO refused to create the item (422): Barcode exists"], [NEXT_STEP]),
+        ([None], [NEXT_STEP]),
+    ],
+)
+def test_next_steps_are_chosen_by_reason(
+    reasons: list[str | None], expected: list[str]
+) -> None:
+    errors = [_error(n, reason) for n, reason in enumerate(reasons)]
+
+    message = build_failure_message(_report(errors))
+    page = render_failure_report(_report(errors))
+
+    assert message is not None
+    assert message.next_steps == expected
+    for step in (NEXT_STEP, PLATFORM_NEXT_STEP):
+        assert (step in page) == (step in expected)
+
+
+@pytest.mark.parametrize(
+    ("exc", "about_the_record"),
+    [
+        (httpx.ConnectError("refused"), False),
+        (FolioHttpError("POST", "/inventory/items", 503, {}), False),
+        (RuntimeError("error"), False),
+        (FolioHttpError("POST", "/inventory/items", 422, {}), True),
+    ],
+)
+def test_outage_reasons_are_not_about_the_record(
+    exc: BaseException, about_the_record: bool
+) -> None:
+    # Ties the reasons the sync actually records to the next step chosen.
+    assert is_about_the_record(reason_for_exception(exc)) is about_the_record
 
 
 def test_csv_has_one_row_per_failed_record_grouped_by_reason() -> None:

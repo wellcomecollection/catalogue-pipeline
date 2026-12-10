@@ -13,11 +13,11 @@ import boto3
 import structlog
 
 from adapters.steps.axiell_folio_sync.failure_report import (
-    NEXT_STEP,
     environment_labels,
     failure_csv_key,
     failure_report_key,
     group_failures,
+    next_steps,
     render_failure_csv,
     render_failure_report,
 )
@@ -162,9 +162,7 @@ def build_failure_message(
         title=_title(report),
         text="\n".join(lines),
         keywords=["axiell-folio-sync", report.source],
-        next_steps=[
-            NEXT_STEP,
-        ],
+        next_steps=next_steps(report.errors),
         thread_id=None,
         summary=None,
         related_resources=[url for url in (html_link, csv_link, link) if url] or None,
