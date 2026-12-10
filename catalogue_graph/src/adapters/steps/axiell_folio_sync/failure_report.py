@@ -14,15 +14,24 @@ import json
 from collections import defaultdict
 from html import escape
 
+from adapters.steps.axiell_folio_sync.failures import is_about_the_record
 from adapters.steps.axiell_folio_sync.models import SyncErrorEntry
 from adapters.steps.axiell_folio_sync.report import AxiellFolioSyncReport
 
 UNKNOWN_REASON = "Cause not recorded"
 
-# What Collection Information do about a failure, in the summary and the page.
+# What to do about the failures, in the summary and the page. Collection
+# Information fix the records; a failure that is not about the record, such as
+# a FOLIO outage, is for the platform team, and editing the record would not
+# clear it.
 NEXT_STEP = (
     "Each record needs to be fixed in Axiell Collections. "
     "Once it is edited, it will be synced to FOLIO again."
+)
+PLATFORM_NEXT_STEP = (
+    "Failures caused by FOLIO being unavailable or returning a server error, or "
+    "by a problem in the sync, are not about individual records and require no "
+    "change in Axiell Collections. The platform team will investigate them."
 )
 
 # The Axiell Collections system each source harvests, and the FOLIO instance
@@ -79,6 +88,17 @@ def group_failures(
     return sorted(groups.items(), key=lambda item: (-len(item[1]), item[0]))
 
 
+def next_steps(errors: list[SyncErrorEntry]) -> list[str]:
+    """The next steps that apply to these failures, chosen by their reasons."""
+    about_the_record = [is_about_the_record(entry.reason) for entry in errors]
+    steps = []
+    if any(about_the_record):
+        steps.append(NEXT_STEP)
+    if not all(about_the_record):
+        steps.append(PLATFORM_NEXT_STEP)
+    return steps
+
+
 def failure_report_key(report: AxiellFolioSyncReport) -> str:
     """The S3 key of the page, beside the run report's own key."""
     return f"manifests/{report.source}/{report.job_id}.failures.html"
@@ -118,7 +138,7 @@ def render_failure_report(report: AxiellFolioSyncReport) -> str:
         "<dt>Changesets</dt>"
         f"<dd>{escape(', '.join(report.changeset_ids) or 'none')}</dd>",
         "</dl>",
-        f"<p>{escape(NEXT_STEP)}</p>",
+        *(f"<p>{escape(step)}</p>" for step in next_steps(report.errors)),
         '<h2>Reasons</h2><div class="wrap"><table>',
         "<tr><th>Reason</th><th>Records</th></tr>",
     ]
