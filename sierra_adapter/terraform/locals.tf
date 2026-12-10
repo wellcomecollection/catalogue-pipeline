@@ -9,7 +9,7 @@ locals {
 
   # False while Sierra is in a maintenance freeze, to stop the readers polling it.
   # Backfill the paused windows after turning it back on.
-  sierra_windows_enabled = false
+  sierra_windows_enabled = true
 
   reporting_reindex_topic_arn = data.terraform_remote_state.shared_infra.outputs.reporting_sierra_reindex_topic_arn
 }
