@@ -1,0 +1,122 @@
+name: Bump the folio_inventory pin in catalogue-api
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "catalogue_graph/packages/folio_inventory/**"
+  workflow_dispatch:
+
+# Two quick merges would otherwise race to push the same branch.
+concurrency:
+  group: sync-folio-inventory-pin
+  cancel-in-progress: false
+
+jobs:
+  bump-pin:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Generate GitHub App Token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.SYNC_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+          repositories: catalogue-api
+
+      - name: Checkout catalogue-api
+        uses: actions/checkout@v7
+        with:
+          repository: wellcomecollection/catalogue-api
+          token: ${{ steps.app-token.outputs.token }}
+          # The merge below needs main and the branch to share history.
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v7
+
+      # Same pattern as sync-test-documents.yml: a fixed branch keeps one PR
+      # open, and merging main keeps any items_v3 fixes pushed to it.
+      - name: Check out the auto-sync branch and bring it up to date with main
+        run: |
+          git config user.name "wellcome-collection[bot]"
+          git config user.email "88187424+wellcome-collection[bot]@users.noreply.github.com"
+
+          if git fetch origin auto-sync/folio-inventory; then
+            git checkout auto-sync/folio-inventory
+
+            if ! git merge --no-edit origin/main; then
+              git merge --abort || true
+              echo "::error::auto-sync/folio-inventory conflicts with main. Resolve it on the branch, then re-run this workflow."
+              exit 1
+            fi
+          fi
+
+      - name: Bump the pin and the lock
+        env:
+          REV: ${{ github.sha }}
+        run: |
+          cd items_v3
+          sed -i -E "s|^(folio-inventory = .* rev = \")[0-9a-f]{40}(\".*)$|\1${REV}\2|" pyproject.toml
+          # Fail loudly if the line's shape changed and sed matched nothing.
+          grep -q "rev = \"${REV}\"" pyproject.toml || {
+            echo "::error::Could not find the folio-inventory rev in items_v3/pyproject.toml"
+            exit 1
+          }
+          uv lock
+
+      - name: Check for changes
+        id: changes
+        run: |
+          if git status --porcelain -- items_v3/pyproject.toml items_v3/uv.lock | grep -q .; then
+            echo "changes=true" >> $GITHUB_OUTPUT
+          else
+            echo "changes=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Create or update Pull Request
+        if: steps.changes.outputs.changes == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          BRANCH_NAME="auto-sync/folio-inventory"
+          if [ "$(git branch --show-current)" != "$BRANCH_NAME" ]; then
+            git checkout -b "$BRANCH_NAME"
+          fi
+
+          git add items_v3/pyproject.toml items_v3/uv.lock
+          git commit -m "Bump folio_inventory to catalogue-pipeline@${{ github.sha }}"
+          git push origin "$BRANCH_NAME"
+
+          cat > "$RUNNER_TEMP/pr-body.md" <<'EOF'
+          This PR moves the `folio-inventory` pin in `items_v3/pyproject.toml` to the latest change under `catalogue_graph/packages/folio_inventory/` in `wellcomecollection/catalogue-pipeline`.
+
+          If the items v3 checks fail here, the package's interface changed and `items_v3` needs updating on this branch before merge. A rule change reaches the index at the next reindex, so release the two together.
+
+          **Triggered by commit:** wellcomecollection/catalogue-pipeline@${{ github.sha }}
+
+          See wellcomecollection/platform#6654 for context.
+          EOF
+
+          OPEN_PR=$(gh pr list \
+            --repo wellcomecollection/catalogue-api \
+            --head "$BRANCH_NAME" \
+            --state open \
+            --json number \
+            --jq '.[0].number')
+
+          if [ -n "$OPEN_PR" ]; then
+            gh pr comment "$OPEN_PR" \
+              --repo wellcomecollection/catalogue-api \
+              --body "Bumped the pin again, triggered by commit: wellcomecollection/catalogue-pipeline@${{ github.sha }}"
+          else
+            gh pr create \
+              --repo wellcomecollection/catalogue-api \
+              --head "$BRANCH_NAME" \
+              --base main \
+              --title "🤖 Auto-sync: Bump folio_inventory from catalogue-pipeline" \
+              --body-file "$RUNNER_TEMP/pr-body.md" \
+              --reviewer wellcomecollection/digital-platform
+          fi
