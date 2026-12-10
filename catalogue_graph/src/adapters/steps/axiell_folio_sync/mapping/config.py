@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 
 # Bumped whenever the mapping rules change; stamped into every payload's meta.
-VERSION = "3.6.0"
+VERSION = "3.7.0"
 
 
 # ── record selection (RFC 090 §Record selection) ─────────────────────────────
@@ -499,6 +499,9 @@ FIELDS: tuple[FieldMap, ...] = (
     # → item.permanentLoanType, via USE_RESTRICTION_LOAN_TYPE, and with 506$f
     # the item's access statistical code
     LOAN_TYPE_FIELD,
+    # → item.barcode. Absent means the payload omits it, so a barcode set in
+    # FOLIO is kept. FOLIO rejects a duplicate, which fails the record.
+    FieldMap("barcode", marc="876$p"),
 )
 
 # Inbound extraction map derived from FIELDS: CanonicalRecord attr → MARC spec.
