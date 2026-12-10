@@ -21,6 +21,7 @@ from adapters.transformers.axiell.publish_to_web import (
     is_publishable,
 )
 
+from ..failures import MAPPING_CONFIGURATION_ERROR
 from ..folio import RefCache
 from .config import (
     ACCESS_ITEM_STATUS,
@@ -164,7 +165,7 @@ def _resolve(field: FieldMap, rec: CanonicalRecord, ref: RefCache) -> str:
     if field.resolver is None:
         raise MappingError(
             f"FieldMap {field.canonical!r} has no resolver",
-            reason="Mapping configuration error",
+            reason=MAPPING_CONFIGURATION_ERROR,
         )
     resolver: Callable[[str | None], str | None] = getattr(ref, field.resolver)
     uuid = resolver(value)

@@ -6,6 +6,8 @@ posted to Collection Information.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -20,11 +22,24 @@ from adapters.steps.axiell_folio_sync.failure_notifier import (
     FailureNotifier,
     build_failure_message,
 )
-from adapters.steps.axiell_folio_sync.failures import reason_for_exception
+from adapters.steps.axiell_folio_sync.failure_report import (
+    NEXT_STEP,
+    PLATFORM_NEXT_STEP,
+    failure_csv_key,
+    failure_report_key,
+    render_failure_csv,
+    render_failure_report,
+)
+from adapters.steps.axiell_folio_sync.failures import (
+    is_about_the_record,
+    reason_for_exception,
+)
 from adapters.steps.axiell_folio_sync.mapping import object_number
 from adapters.steps.axiell_folio_sync.models import (
     AxiellFolioSyncEvent,
+    FolioTarget,
     SyncErrorEntry,
+    SyncSource,
 )
 from adapters.steps.axiell_folio_sync.report import AxiellFolioSyncReport
 from adapters.steps.axiell_folio_sync.run_axiell_folio_sync import run_sync
@@ -285,14 +300,18 @@ def _error(
 
 
 def _report(
-    errors: list[SyncErrorEntry], *, dry_run: bool = False
+    errors: list[SyncErrorEntry],
+    *,
+    dry_run: bool = False,
+    source: SyncSource = "axiell_uat",
+    folio_target: FolioTarget = "test",
 ) -> AxiellFolioSyncReport:
     return AxiellFolioSyncReport(
         job_id="20261207T1000",
-        source="axiell_uat",
+        source=source,
         changeset_ids=["cs1"],
         dry_run=dry_run,
-        folio_target="test",
+        folio_target=folio_target,
         counts={},
         errors=errors,
         s3_bucket="wellcomecollection-axiell-folio-sync-manifests",
@@ -318,19 +337,36 @@ def test_failures_grouped_by_reason_largest_first() -> None:
     assert message is not None
     assert message.title == "Axiell to FOLIO sync: 4 failure(s)"
     text = message.text
-    assert "*Source:* axiell_uat to FOLIO test" in text
-    assert text.index("*Missing normal location (MARC 984$b)* (2)") < text.index(
-        "*Missing title (MARC 245$a)* (1)"
+    assert "*Axiell Collections:* AxC UAT" in text
+    assert "*FOLIO:* FOLIO test" in text
+    assert (
+        "*Changesets:* cs1\n\n4 failed records, grouped by reason, are listed below:\n"
+        "```\nMissing normal location (MARC 984$b) (2 records)\n"
+    ) in text
+    # The records end in a closed code block, before the link.
+    assert "- MS.1 (collect:1)\n```\n<https://s3.console.aws.amazon.com/" in text
+    assert text.index("Missing normal location (MARC 984$b) (2 records)") < text.index(
+        "Missing title (MARC 245$a) (1 record)"
     )
     # Named by object number where the record has one, else by record id.
     assert "- MS.2 (collect:2)" in text
     assert "- collect:3" in text
-    assert "*Cause not recorded* (1)" in text
+    assert "Cause not recorded (1 record)" in text
     assert (
         "https://s3.console.aws.amazon.com/s3/object/"
         "wellcomecollection-axiell-folio-sync-manifests?region=eu-west-1"
         "&prefix=manifests/axiell_uat/20261207T1000.json"
     ) in text
+
+
+def test_message_names_the_axiell_and_folio_environments() -> None:
+    message = build_failure_message(
+        _report([_error(1, "Reason")], source="axiell", folio_target="prod")
+    )
+
+    assert message is not None
+    assert "*Axiell Collections:* AxC Prod" in message.text
+    assert "*FOLIO:* FOLIO production" in message.text
 
 
 def test_message_mentions_the_slack_group_when_given() -> None:
@@ -356,8 +392,176 @@ def test_bulk_failure_is_capped_per_reason_and_by_reason() -> None:
     # and only MAX_REASONS reasons are shown in all.
     assert text.count("- collect:") == MAX_RECORDS_PER_REASON + MAX_REASONS - 1
     assert f"- and {50 - MAX_RECORDS_PER_REASON} more" in text
-    assert "And 3 more reason(s), covering 3 failure(s)." in text
+    assert "And 3 more reasons, covering 3 records." in text
     assert len(text) <= 8000
+
+
+def test_message_links_to_the_html_report_when_written() -> None:
+    report = _report([_error(1, "Reason")])
+
+    with_page = build_failure_message(
+        report, html_report_key=failure_report_key(report)
+    )
+    without_page = build_failure_message(report)
+
+    assert with_page is not None and without_page is not None
+    assert (
+        "<https://s3.console.aws.amazon.com/s3/object/"
+        "wellcomecollection-axiell-folio-sync-manifests?region=eu-west-1"
+        "&prefix=manifests/axiell_uat/20261207T1000.failures.html"
+        "|See all the failed records>"
+    ) in with_page.text
+    assert "|See the run report>" not in with_page.text
+    assert "|See the run report>" in without_page.text
+
+
+def test_html_report_lists_every_failed_record_by_reason() -> None:
+    errors = [_error(n, "Missing normal location (MARC 984$b)") for n in range(25)]
+    errors.append(_error(100, "Bad <title> & more", "MS.100"))
+    # The detail is FOLIO's raw response text, the value most likely to hold
+    # markup.
+    refused = _error(101, "FOLIO refused to create the item (422)")
+    refused.error = "<b>refused</b> <script>alert(1)</script>"
+    errors.append(refused)
+
+    page = render_failure_report(_report(errors))
+
+    # No cap: every record is listed, unlike the Slack summary.
+    assert all(f"<td>collect:{n}</td>" in page for n in range(25))
+    assert "Missing normal location (MARC 984$b) (25 records)" in page
+    assert "<dt>Axiell Collections</dt><dd>AxC UAT</dd>" in page
+    assert "<dt>FOLIO</dt><dd>FOLIO test</dd>" in page
+    # Record values are escaped, so a reason cannot break the page.
+    assert "Bad &lt;title&gt; &amp; more (1 record)" in page
+    assert "<td>MS.100</td>" in page
+    assert "<title>" not in page.split("</title>", 1)[1]
+    assert (
+        "<pre>&lt;b&gt;refused&lt;/b&gt; &lt;script&gt;alert(1)&lt;/script&gt;</pre>"
+        in page
+    )
+    assert "<b>" not in page and "<script>" not in page
+
+
+def test_message_links_to_the_page_and_the_csv() -> None:
+    report = _report([_error(1, "Reason")])
+
+    message = build_failure_message(
+        report,
+        html_report_key=failure_report_key(report),
+        csv_report_key=failure_csv_key(report),
+    )
+
+    assert message is not None
+    last_line = message.text.splitlines()[-1]
+    assert last_line.startswith("<https://s3.console.aws.amazon.com/")
+    assert "20261207T1000.failures.html|See all the failed records> or <" in last_line
+    assert last_line.endswith("20261207T1000.failures.csv|Download them as CSV>")
+
+
+@pytest.mark.parametrize(
+    ("reasons", "expected"),
+    [
+        (["Missing title (MARC 245$a)"], [NEXT_STEP]),
+        # A FOLIO outage: no record needs editing, so none is asked for.
+        (
+            [
+                "Could not reach FOLIO",
+                "FOLIO server error (503) trying to create the item",
+                "Unexpected error: error",
+                "Mapping configuration error",
+            ],
+            [PLATFORM_NEXT_STEP],
+        ),
+        (
+            ["Missing title (MARC 245$a)", "Could not reach FOLIO"],
+            [NEXT_STEP, PLATFORM_NEXT_STEP],
+        ),
+        # A FOLIO refusal can be about the record, such as a duplicate barcode.
+        (["FOLIO refused to create the item (422): Barcode exists"], [NEXT_STEP]),
+        ([None], [NEXT_STEP]),
+    ],
+)
+def test_next_steps_are_chosen_by_reason(
+    reasons: list[str | None], expected: list[str]
+) -> None:
+    errors = [_error(n, reason) for n, reason in enumerate(reasons)]
+
+    message = build_failure_message(_report(errors))
+    page = render_failure_report(_report(errors))
+
+    assert message is not None
+    assert message.next_steps == expected
+    for step in (NEXT_STEP, PLATFORM_NEXT_STEP):
+        assert (step in page) == (step in expected)
+
+
+@pytest.mark.parametrize(
+    ("exc", "about_the_record"),
+    [
+        (httpx.ConnectError("refused"), False),
+        (FolioHttpError("POST", "/inventory/items", 503, {}), False),
+        (RuntimeError("error"), False),
+        (FolioHttpError("POST", "/inventory/items", 422, {}), True),
+    ],
+)
+def test_outage_reasons_are_not_about_the_record(
+    exc: BaseException, about_the_record: bool
+) -> None:
+    # Ties the reasons the sync actually records to the next step chosen.
+    assert is_about_the_record(reason_for_exception(exc)) is about_the_record
+
+
+def test_csv_has_one_row_per_failed_record_grouped_by_reason() -> None:
+    errors = [_error(n, "Missing normal location (MARC 984$b)") for n in range(3)]
+    errors.append(_error(100, 'Title, with "quotes"', "MS.100"))
+
+    body = render_failure_csv(_report(errors))
+
+    # The byte order mark makes Excel read the file as UTF-8.
+    assert body.startswith(b"\xef\xbb\xbf")
+    rows = list(csv.reader(io.StringIO(body.decode("utf-8-sig"))))
+    assert rows[0] == [
+        "Reason",
+        "Object number",
+        "Record",
+        "Stage",
+        "Changeset",
+        "Detail",
+        "Time",
+    ]
+    assert [row[0] for row in rows[1:]] == [
+        "Missing normal location (MARC 984$b)",
+        "Missing normal location (MARC 984$b)",
+        "Missing normal location (MARC 984$b)",
+        'Title, with "quotes"',
+    ]
+    assert rows[4][1:3] == ["MS.100", "collect:100"]
+
+
+def test_csv_keeps_values_a_spreadsheet_would_run_as_formulas_as_text() -> None:
+    error = _error(1, "Reason", "-MS.1")
+    error.error = '=HYPERLINK("https://example.org","click")'
+
+    body = render_failure_csv(_report([error]))
+
+    [_, row] = list(csv.reader(io.StringIO(body.decode("utf-8-sig"))))
+    assert row[1] == "'-MS.1"
+    assert row[5] == '\'=HYPERLINK("https://example.org","click")'
+    # Values that are not formulas are left as they are.
+    assert row[0] == "Reason"
+    assert row[2] == "collect:1"
+
+
+class _FakeS3:
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.objects: dict[str, dict[str, Any]] = {}
+
+    def put_object(self, **kwargs: Any) -> dict[str, Any]:
+        if self.fail:
+            raise RuntimeError("S3 unavailable")
+        self.objects[kwargs["Key"]] = kwargs
+        return {}
 
 
 class _FakeSns:
@@ -375,7 +579,9 @@ class _FakeSns:
 def test_notifier_posts_to_the_topic() -> None:
     sns = _FakeSns()
 
-    FailureNotifier("arn:topic", sns_client=sns)(_report([_error(1, "Reason")]))
+    FailureNotifier("arn:topic", sns_client=sns, s3_client=_FakeS3())(
+        _report([_error(1, "Reason")])
+    )
 
     [published] = sns.published
     assert published["TopicArn"] == "arn:topic"
@@ -386,9 +592,9 @@ def test_notifier_posts_to_the_topic() -> None:
 def test_notifier_mentions_its_slack_group() -> None:
     sns = _FakeSns()
 
-    FailureNotifier("arn:topic", sns_client=sns, slack_group_id="S0123ABCD")(
-        _report([_error(1, "Reason")])
-    )
+    FailureNotifier(
+        "arn:topic", sns_client=sns, slack_group_id="S0123ABCD", s3_client=_FakeS3()
+    )(_report([_error(1, "Reason")]))
 
     [published] = sns.published
     payload = json.loads(json.loads(published["Message"])["default"])
@@ -397,17 +603,52 @@ def test_notifier_mentions_its_slack_group() -> None:
 
 def test_notifier_skips_dry_runs_and_clean_runs() -> None:
     sns = _FakeSns()
-    notifier = FailureNotifier("arn:topic", sns_client=sns)
+    s3 = _FakeS3()
+    notifier = FailureNotifier("arn:topic", sns_client=sns, s3_client=s3)
 
     notifier(_report([_error(1, "Reason")], dry_run=True))
     notifier(_report([]))
 
     assert sns.published == []
+    assert s3.objects == {}
+
+
+def test_notifier_writes_the_page_and_csv_and_links_to_them() -> None:
+    sns = _FakeSns()
+    s3 = _FakeS3()
+
+    FailureNotifier("arn:topic", sns_client=sns, s3_client=s3)(
+        _report([_error(1, "Reason")])
+    )
+
+    page = s3.objects["manifests/axiell_uat/20261207T1000.failures.html"]
+    assert page["Bucket"] == "wellcomecollection-axiell-folio-sync-manifests"
+    assert page["ContentType"] == "text/html; charset=utf-8"
+    assert b"<td>collect:1</td>" in page["Body"]
+    table = s3.objects["manifests/axiell_uat/20261207T1000.failures.csv"]
+    assert table["ContentType"] == "text/csv; charset=utf-8"
+    assert b"collect:1" in table["Body"]
+    [published] = sns.published
+    payload = json.loads(json.loads(published["Message"])["default"])
+    assert "20261207T1000.failures.html" in payload["content"]["description"]
+    assert "20261207T1000.failures.csv" in payload["content"]["description"]
+
+
+def test_notifier_links_to_the_run_report_if_the_page_is_not_written() -> None:
+    sns = _FakeSns()
+
+    FailureNotifier("arn:topic", sns_client=sns, s3_client=_FakeS3(fail=True))(
+        _report([_error(1, "Reason")])
+    )
+
+    [published] = sns.published
+    payload = json.loads(json.loads(published["Message"])["default"])
+    assert "|See the run report>" in payload["content"]["description"]
 
 
 def test_notifier_never_raises() -> None:
     # A raise here would fail the run after its writes, and the retry would
     # rewrite the whole changeset.
-    FailureNotifier("arn:topic", sns_client=_FakeSns(fail=True))(
-        _report([_error(1, "Reason")])
-    )
+    FailureNotifier(
+        "arn:topic", sns_client=_FakeSns(fail=True), s3_client=_FakeS3(fail=True)
+    )(_report([_error(1, "Reason")]))
