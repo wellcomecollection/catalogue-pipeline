@@ -61,25 +61,19 @@ def combine_overlapping_intervals(sorted_intervals):
             lower = higher
             running.append(higher)
         else:
-            # We treat these as open intervals.  This first case is for the
-            # two intervals being wholly overlapping, for example:
+            # Intervals that overlap or touch are combined.  Touching ones
+            # leave no gap: the reader queries Sierra's updatedDate with an
+            # inclusive [start,end] range, so both windows read that second.
             #
             #       ( -- lower -- )
             #               ( -- higher -- )
             #
-            if higher.start < lower.end:
+            if higher.start <= lower.end:
                 upper_bound = max(lower.end, higher.end)
                 lower = Interval(start=lower.start, end=upper_bound, key=None)
                 running.append(higher)
 
-            # Otherwise the two intervals are disjoint.  Note that this
-            # includes the case where lower.end == higher.start, because
-            # we can't be sure that point has been included.
-            #
-            #       ( -- lower -- )
-            #                      ( -- higher -- )
-            #
-            # or
+            # Otherwise the two intervals are disjoint.
             #
             #       ( -- lower -- )
             #                           ( -- higher -- )
