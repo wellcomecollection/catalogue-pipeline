@@ -6,7 +6,7 @@ import pytest
 import pytz
 
 from build_missing_windows import get_missing_windows, sliding_window
-from interval_arithmetic import Interval
+from interval_arithmetic import Interval, combine_overlapping_intervals
 
 
 def iv(start, end):
@@ -36,6 +36,14 @@ def test_no_windows_when_intervals_touch():
     # interval_2 starts exactly when interval_1 ends -> no uncovered time.
     report = [iv(dtm(12, 0), dtm(12, 5)), iv(dtm(12, 5), dtm(12, 10))]
     assert list(get_missing_windows(report)) == []
+
+
+def test_touching_intervals_are_combined():
+    # The reader's updatedDate range includes both ends, so the touching
+    # second is covered and the progress reporter shouldn't list it as a gap.
+    report = [iv(dtm(12, 0), dtm(12, 5)), iv(dtm(12, 5), dtm(12, 10))]
+    combined = [interval for interval, _ in combine_overlapping_intervals(iter(report))]
+    assert [(c.start, c.end) for c in combined] == [(dtm(12, 0), dtm(12, 10))]
 
 
 def test_emits_windows_for_a_real_gap():
