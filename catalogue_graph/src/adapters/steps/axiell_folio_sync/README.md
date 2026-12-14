@@ -4,7 +4,7 @@ The sync copies item-level records from Axiell Collections into FOLIO Inventory,
 
 This step writes to FOLIO. It is separate from the [FOLIO adapter](../../extractors/oai_pmh/folio/README.md), which reads FOLIO records into the catalogue pipeline, and from the FOLIO enrichment step (`steps/oai_pmh/folio_enrich.py`).
 
-The original design is [RFC 090: CMS to LMS Sync](https://github.com/wellcomecollection/docs/tree/main/rfcs/090-axiell-folio-sync). The code has moved on from it in places, most of all in how FOLIO records are identified, and this README describes what the code does now. The field-by-field mapping is in [Axiell to FOLIO field mappings](../../../../docs/axiell-folio-field-mappings.md).
+The original design is [RFC 090: CMS to LMS Sync](https://github.com/wellcomecollection/docs/tree/main/rfcs/090-axiell-folio-sync). The code has moved on from it in places, most of all in how FOLIO records are identified, and this README describes what the code does now. The field-by-field mapping is in [Axiell to FOLIO field mappings](../../../../docs/axiell-folio-field-mappings.md), and a C4 container view for readers outside the team is on the [architecture page](https://github.com/wellcomecollection/docs/blob/main/architecture/services/catalogue_pipeline/axiell_folio_sync.md).
 
 ## Where it runs
 
@@ -22,33 +22,33 @@ UAT is a copy of live, so UAT records share GUIDs with live ones. The Lambda the
 
 ```mermaid
 flowchart LR
-    staff(["Collections Information staff"])
-    axc["Axiell Collections<br/>live and UAT"]
+    staff(["Staff"])
+    axc["Axiell Collections"]
     subgraph platform["Platform AWS account"]
-        adapter["Axiell adapter<br/>trigger, loader, reconcile"]
-        tables[("Adapter tables<br/>S3 Tables, Iceberg")]
-        bus(["Pipeline event bus"])
-        sfn["Sync state machine"]
+        adapter["Axiell adapter"]
+        tables[("Adapter tables")]
+        bus(["Event bus"])
+        sfn["State machine"]
         lambda["Sync Lambda"]
-        reports[("Run reports<br/>S3")]
-        cw["CloudWatch metrics<br/>and alarms"]
-        sns(["SNS and AWS Chatbot"])
+        reports[("Run reports")]
+        alerts(["Alerts"])
     end
-    folio["FOLIO Inventory<br/>EBSCO hosted, OKAPI API"]
+    folio["FOLIO"]
     slack(["Slack"])
     staff -->|catalogue| axc
-    adapter -->|"OAI-PMH, every 15 minutes"| axc
+    adapter -->|harvest| axc
     adapter --> tables
-    adapter -->|"axiell.adapter.completed"| bus
+    adapter -->|completed| bus
     bus --> sfn --> lambda
-    lambda -->|"read changed rows"| tables
-    lambda -->|"create, update, suppress, delete"| folio
+    lambda -->|read| tables
+    lambda -->|write| folio
     lambda --> reports
-    lambda --> cw
-    lambda -->|"failed records summary"| sns
-    cw --> sns
-    sns --> slack
+    lambda --> alerts
+    sfn --> alerts
+    alerts --> slack
 ```
+
+The Axiell adapter harvests Collections over OAI-PMH every 15 minutes and writes each window's changes to its Iceberg tables in S3 Tables. Its completed event on the pipeline's EventBridge bus starts the sync, which writes to FOLIO Inventory through the OKAPI API. Run reports go to S3, and failed records and failed runs are posted to Slack through SNS and AWS Chatbot.
 
 Downstream of FOLIO, the FOLIO adapter harvests the synced records back into the catalogue pipeline, and Goobi finds them through FOLIO's Z39.50 server when digital production create a process (RFC 091).
 
@@ -74,16 +74,16 @@ sequenceDiagram
     A->>T: write changeset
     A->>E: axiell.adapter.completed
     E->>S: start execution
-    S->>L: invoke with changeset_ids, target, dry_run
-    L->>F: log in, load reference data
-    L->>T: read changed rows and deletion facts
+    S->>L: invoke
+    L->>F: log in, load ref data
+    L->>T: read changes and deletions
     loop each changed record
-        L->>F: look up by id, then create or update
+        L->>F: create or update
     end
     loop each deleted GUID
-        L->>F: delete or suppress item, holdings, instance
+        L->>F: delete item, holdings, instance
     end
-    L->>R: run report, failed records summary
+    L->>R: report and failures
 ```
 
 ## Which records are synced
@@ -92,20 +92,22 @@ A record is synced when it is item-level (MARC `351 $c` is `ITEM`) and has Harve
 
 ```mermaid
 flowchart TD
-    start["Changed record"] --> level{"Item level?<br/>351 $c = ITEM"}
+    start["Changed record"] --> level{"Item level?"}
     level -->|no| skip["Skipped"]
-    level -->|yes| harvest{"Harvest ticked?<br/>980 $a present"}
-    harvest -->|no| unflag["Existing FOLIO records suppressed"]
-    harvest -->|yes| maps{"Maps cleanly?"}
-    maps -->|yes| withheld{"Withheld?<br/>981 $a no, or 985 $a set"}
-    withheld -->|no| write["Created or updated, visible"]
-    withheld -->|yes| hidden["Created or updated,<br/>hidden from discovery"]
+    level -->|yes| harvest{"Harvest ticked?"}
+    harvest -->|no| unflag["Suppressed"]
+    harvest -->|yes| maps{"Maps?"}
+    maps -->|yes| withheld{"Withheld?"}
+    withheld -->|no| write["Written, visible"]
+    withheld -->|yes| hidden["Written, hidden"]
     maps -->|no| failwithheld{"Withheld?"}
-    failwithheld -->|yes| hidewithheld["Not written; existing records<br/>hidden from discovery"]
-    failwithheld -->|no| missing{"Title, material type or<br/>normal location missing?"}
-    missing -->|yes| hide["Not written; existing records hidden<br/>from discovery, at most 50 per run"]
-    missing -->|no| leave["Not written; existing<br/>records left as they were"]
+    failwithheld -->|yes| hidewithheld["Hidden"]
+    failwithheld -->|no| missing{"Field missing?"}
+    missing -->|yes| hide["Hidden, up to 50 a run"]
+    missing -->|no| leave["Left as it was"]
 ```
+
+In the diagram, withheld means not published to the web or ticked for deletion, a missing field means no title, material type or normal location, and hidden means the record's existing FOLIO records are hidden from discovery but stay visible to staff. The sections below give the MARC fields and the details.
 
 ### Harvest unticked
 
