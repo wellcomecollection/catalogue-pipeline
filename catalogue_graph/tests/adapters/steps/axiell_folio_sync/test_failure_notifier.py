@@ -57,7 +57,7 @@ def test_failures_grouped_by_reason_largest_first() -> None:
     )
 
     assert message is not None
-    assert message.title == "Axiell to FOLIO sync: 4 failure(s)"
+    assert message.title == "4 failures in the Axiell to FOLIO sync"
     text = message.text
     assert "*Axiell Collections:* AxC UAT" in text
     assert "*FOLIO:* FOLIO test" in text
@@ -153,7 +153,7 @@ def test_slack_comment_carries_the_title_summary_and_next_step() -> None:
     )
 
     assert comment is not None
-    assert comment.startswith("*Axiell to FOLIO sync: 1 failure(s)*\n")
+    assert comment.startswith("*1 failure in the Axiell to FOLIO sync*\n")
     assert "*Axiell Collections:* AxC UAT" in comment
     assert "- MS.1 | collect:1" in comment
     assert "The attached CSV and HTML page list all 1 failed record." in comment
@@ -182,7 +182,7 @@ def test_notifier_posts_to_the_topic() -> None:
     )
 
     assert sns.published[0]["TopicArn"] == "arn:topic"
-    assert sns.content()["title"] == "Axiell to FOLIO sync: 1 failure(s)"
+    assert sns.content()["title"] == "1 failure in the Axiell to FOLIO sync"
 
 
 def test_notifier_mentions_its_slack_group() -> None:
@@ -266,8 +266,8 @@ def test_notifier_uploads_both_files_to_slack_and_writes_nothing_to_s3() -> None
     body = json.loads(complete.content)
     assert body["channel_id"] == "C0TEST"
     assert body["files"] == [
-        {"id": "F1", "title": "Axiell to FOLIO sync: 1 failure(s) (CSV)"},
-        {"id": "F2", "title": "Axiell to FOLIO sync: 1 failure(s) (HTML)"},
+        {"id": "F1", "title": "1 failure in the Axiell to FOLIO sync (CSV)"},
+        {"id": "F2", "title": "1 failure in the Axiell to FOLIO sync (HTML)"},
     ]
     assert (
         "The attached CSV and HTML page list all 1 failed record."

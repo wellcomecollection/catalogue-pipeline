@@ -21,6 +21,7 @@ from adapters.steps.axiell_folio_sync.failure_report import (
     environment_labels,
     failure_csv_key,
     failure_report_key,
+    failure_title,
     group_failures,
     next_steps,
     render_failure_csv,
@@ -75,7 +76,7 @@ def _report_link(report: AxiellFolioSyncReport) -> str | None:
 
 
 def _title(report: AxiellFolioSyncReport) -> str:
-    return f"Axiell to FOLIO sync: {len(report.errors)} failure(s)"
+    return failure_title(report)
 
 
 def _summary_lines(
