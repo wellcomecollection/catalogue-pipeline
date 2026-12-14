@@ -1,238 +1,243 @@
 # Axiell to FOLIO sync
 
-This step exports changed Axiell records to FOLIO Inventory. It is the FOLIO *outbound* (write) path: it reads changed
-records from the Axiell Iceberg adapter table, maps their MARCXML to FOLIO Inventory payloads, and upserts them
-(Instance → Holdings → Item) via the OKAPI REST API.
+The sync copies item-level records from Axiell Collections into FOLIO Inventory, so that archive items catalogued in Collections can be requested and circulated in FOLIO, and so that digitisation can find them there. Each Axiell record becomes three FOLIO records: an instance, a holdings record and an item. Collections remains the master copy, and the sync overwrites the fields it owns on every change.
 
-It is distinct from the [FOLIO adapter](../../extractors/oai_pmh/folio/README.md), which reads FOLIO records *into*
-the pipeline, and from the FOLIO enrichment step (`steps/oai_pmh/folio_enrich.py`). Beyond the name "FOLIO" they share
-nothing.
+This step writes to FOLIO. It is separate from the [FOLIO adapter](../../extractors/oai_pmh/folio/README.md), which reads FOLIO records into the catalogue pipeline, and from the FOLIO enrichment step (`steps/oai_pmh/folio_enrich.py`).
 
-The design, record-selection rules and tombstone semantics are specified in
-[RFC 090: Axiell to FOLIO sync](https://github.com/wellcomecollection/docs/tree/main/rfcs/090-axiell-folio-sync).
+The original design is [RFC 090: CMS to LMS Sync](https://github.com/wellcomecollection/docs/tree/main/rfcs/090-axiell-folio-sync). The code has moved on from it in places, most of all in how FOLIO records are identified, and this README describes what the code does now. The field-by-field mapping is in [Axiell to FOLIO field mappings](../../../../docs/axiell-folio-field-mappings.md), and a C4 container view for readers outside the team is on the [architecture page](https://github.com/wellcomecollection/docs/blob/main/architecture/services/catalogue_pipeline/axiell_folio_sync.md).
 
-## How it works
+## Where it runs
 
-1. An Axiell adapter finishes a run and emits its completed EventBridge event: `axiell.adapter.completed` from the
-   live adapter, or `axiell_uat.adapter.completed` from the UAT adapter. The event's
-   `transformer_type` (`axiell` or `axiell_uat`) is the run's source.
-2. An EventBridge rule per source starts the sync Step Function, which invokes the Lambda
-   (entrypoint `adapters.steps.axiell_folio_sync.axiell_folio_sync.lambda_handler`). UAT runs go to the FOLIO test
-   environment, and their rule is always enabled. Live runs are currently off (Terraform `live_sync_enabled = false`, which
-   removes their rule), so nothing from the live system is synced. When on, they go to FOLIO production
-   (`folio_default_target = "prod"`), as dry runs until production writes are switched on.
-3. The step reads the changed rows for the event's `changeset_ids` through `AxiellChangesetReader`, using the
-   source adapter's own config (`AXIELL_CONFIG` or `AXIELL_UAT_CONFIG`, so S3 Tables in Lambda and a local sqlite
-   catalog for local runs). A UAT run always writes to the FOLIO test environment, whatever `folio_target` or
-   `FOLIO_TARGET` say, because UAT records share GUIDs with live ones (`SOURCE_FOLIO_TARGETS`). The
-   reader also exposes the adapter's deletion facts via `iter_deletions()`, and the read step derives the GUIDs of
-   the batch's tombstones; both are consumed by the reconciliation pass below.
-4. **Pass 1 — upsert.** Each record is selected, mapped, and upserted:
-   * **Selection** (`is_selected_for_sync`): a record is synced only if it carries the harvest flag (MARC `980 $a`
-     present) and is item-level (MARC `351 $c` == `ITEM`). An item-level record without the flag has its FOLIO
-     records suppressed (`unflagged_guid`, then `suppress_by_guid`), never hard deleted, so unticking Harvest takes
-     it out of FOLIO and ticking it again restores it: every upsert sends the suppression flags cleared. A record
-     that is not item-level is skipped.
-   * **Withheld records** (`_is_withheld`): a selected record that is not published to the web (MARC `981 $a` is
-     `no`) or is ticked for deletion (MARC `985 $a`) is still synced, with `discoverySuppress` set on all three
-     FOLIO records and `staffSuppress` left clear, so staff can work with it and the public catalogue does not show
-     it. The two checkbox rules are the Axiell transformer's own (`transformers/axiell/publish_to_web.py`).
-     Publishing the record clears the flag on the next run. These records are counted in `withheld`.
-   * **Records that fail to map** (`unmapped_guid`): a selected record with a mapping error is not written, so FOLIO
-     would keep the last good sync, which may no longer be true: the record may have been closed or withheld in the
-     same edit. When a mandatory field is missing (title, material type or normal location), or the record is
-     withheld, its existing FOLIO records are hidden from discovery (`hide_by_guid`) and stay visible to staff. The
-     record has to be corrected in Collections, and the run that next maps it clears the flag. It is counted in
-     `failed`, and in `unmapped_hidden` when something was hidden, and listed in the manifest's deletions with the
-     reason `unmapped`. Other mapping errors hide nothing, because a value missing from a mapping table or from the
-     FOLIO tenant may be a fault in the table, the tenant or a deploy, and could hide every synced record.
-     A harvest that lost a mandatory field would fail every record this way, so a run hides at most 50 published
-     records for a missing field (`MAX_MISSING_FIELD_HIDES`). The rest are left as they were, counted in
-     `unmapped_hide_capped` and logged as errors. Records an earlier attempt already hid count towards the 50, so
-     a retried run does not hide more. Withheld records are not capped.
-   * **Where the sync and the Axiell transformer differ.** A record with no recognisable `981 $a` fails with a
-     mapping error and its FOLIO records are left as they were: the stylesheet emits the marker on every record, so
-     its absence is a harvest fault, and hiding on it could hide every synced record. The transformer suppresses
-     such a record. The transformer also suppresses `AMSG` resource guides, which the sync does not check for.
-   * **Mapping** (the `mapping/` package, entry point `select_and_build` in `builders.py`): MARCXML → typed
-     Pydantic payloads for Instance, Holdings and Item. FOLIO reference UUIDs (locations, material types, loan types,
-     …) are resolved via `RefCache`, loaded once per invocation from the FOLIO tenant and reused across warm Lambda
-     starts.
-   * **Upsert** (the `upsert/` package, entry point `upsert_from_payloads` in `writer.py`): writes in Instance →
-     Holdings → Item order via OKAPI, with best-effort rollback if a later entity write fails. Each record's FOLIO
-     id comes from its AxC GUID (MARC `001`, itself a UUID): the instance takes the GUID as its id, and the holdings
-     and item take a UUIDv5 in the GUID. The id is sent on create, and the sync finds the record again by it on every
-     later run. The sync sends no hrid, so FOLIO generates it. The GUID is not written anywhere else: staff reach it
-     through the instance, whose id it is. The instance carries the `Synched by Axiell` instance status. On update,
-     `identifiers` and `statisticalCodeIds` are merged, so entries added in FOLIO are kept.
-5. **Pass 2 — reconciliation deletes** (see [Reconciliation deletes](#reconciliation-deletes) below): the deletion
-   facts from `iter_deletions()` and the tombstoned GUIDs are actioned against FOLIO *after* the upsert pass.
-6. Results are published via a single `PipelineReport` (`report.py`): one JSON run report to S3 plus CloudWatch
-   metrics (namespace `catalogue_adapters`; metrics are suppressed on dry runs, the S3 report is not).
+There are two Axiell systems and three FOLIO environments. Each Axiell system syncs to its FOLIO counterpart.
 
-## Reconciliation deletes
+| Axiell source | Adapter | FOLIO target | Status |
+| --- | --- | --- | --- |
+| Collections UAT | `axiell_uat` | FOLIO test environment (EBSCO hosted) | Writing on every adapter run |
+| Collections live | `axiell` | FOLIO production (EBSCO hosted) | Off: Terraform `live_sync_enabled = false` removes the trigger |
+| Collections live, by hand | | FOLIO dev sandbox (our own, in the catalogue VPC) | Only when `folio_dev_target_enabled` is set; see [the dev instance guide](../../../../docs/axiell-folio-sync-lambda-dev-instance.md) |
 
-A record hard deleted in Collections reaches this step in one of two ways, and both are actioned in Pass 2
-(wellcomecollection/platform#6833).
+UAT is a copy of live, so UAT records share GUIDs with live ones. The Lambda therefore holds every UAT run to the test environment whatever the event or `FOLIO_TARGET` say (`SOURCE_FOLIO_TARGETS`). Production writes are not switched on yet, so a run that targets production is always a dry run.
 
-**A tombstone, when the collectId is not reused.** The adapter writes `deleted=true` only when the OAI-PMH server
-reports the record deleted, and keeps its last content. The read step (`tombstoned_guids`) takes the GUID from that
-content's `001`, with the reconcile step's own `compute_guid`, and drops any GUID that another record still holds in
-the reconciler store (`guids_held_by_other_records`), since acting on it would delete that record's FOLIO records. A
-tombstone with no content cannot have been synced and is passed over. The tombstone row itself is never upserted.
+## Context
 
-**A deletion fact, when the collectId is reused for a new record.** The reconcile step writes
-superseded-GUID facts to Iceberg *before* `axiell.adapter.completed` fires, so the sync consumes them in the same
-invocation — no separate event or Lambda (see RFC 090 and
-[Axiell deletion reconciliation](../../transformers/README.md#axiell-deletion-reconciliation)). `iter_deletions()`
-re-checks each fact against the current reconciler mappings and drops any GUID reclaimed by a live record, so a
-revert/handoff never suppresses the wrong record. The remaining facts, then the tombstoned GUIDs not already among
-them, are actioned in Pass 2, keyed by
-the FOLIO ids derived from the GUID (the same derivation the upsert path uses), child-first
-**item → holdings → instance**:
+```mermaid
+flowchart LR
+    staff(["Staff"])
+    axc["Axiell Collections"]
+    subgraph platform["Platform AWS account"]
+        adapter["Axiell adapter"]
+        tables[("Adapter tables")]
+        bus(["Event bus"])
+        sfn["State machine"]
+        lambda["Sync Lambda"]
+        reports[("Run reports")]
+        alerts(["Alerts"])
+    end
+    folio["FOLIO"]
+    slack(["Slack"])
+    staff -->|catalogue| axc
+    adapter -->|harvest| axc
+    adapter --> tables
+    adapter -->|completed| bus
+    bus --> sfn --> lambda
+    lambda -->|read| tables
+    lambda -->|write| folio
+    lambda --> reports
+    lambda --> alerts
+    sfn --> alerts
+    alerts --> slack
+```
 
-- **Soft-suppress (code default, reversible).** `suppress_by_guid` sets `discoverySuppress` on all three entities and
-  `staffSuppress` on the instance only — instances are the sole FOLIO inventory entity with a `staffSuppress` field
-  (holdings-storage rejects it with a 422; items silently drop it). An entity whose flags are already set is reported
-  as `already_suppressed` and not written, so a redelivered fact or a repeat untick does not bump `updatedDate`.
-- **Hard-delete (irreversible, set in Terraform).** `delete_by_guid`, selected by the event's `hard_delete` field or
-  the `HARD_DELETE` env var, which Terraform sets to `true`. The child-first order is mandatory (FOLIO enforces referential integrity) and the cascade
-  aborts before the parent if a child delete fails, so a parent is never orphaned. A 404 is treated as a no-op, so
-  redelivered facts and races are safe.
+The Axiell adapter harvests Collections over OAI-PMH every 15 minutes and writes each window's changes to its Iceberg tables in S3 Tables. Its completed event on the pipeline's EventBridge bus starts the sync, which writes to FOLIO Inventory through the OKAPI API. Run reports go to S3, and failed records and failed runs are posted to Slack through SNS and AWS Chatbot.
 
-A per-GUID failure is recorded as an error entry and does not abort the run. Each manifest deletion entry carries a
-`reason`, `superseded` or `tombstone`, and `tombstone_deletions` counts the tombstoned GUIDs within `deletions`.
-Records suppressed in Pass 1 for want of the harvest flag appear in the same list with the reason `unflagged`, and
-are counted in `unflagged` rather than `deletions`. Their suppressed entities are counted in `suppressed` along with
-the second pass's, and also in `unflagged_suppressed`, so the two causes can be told apart. A cascade that only found
-records already suppressed is left out of the manifest; in Pass 1 it is counted in `unflagged_already_suppressed` and
-`skipped`.
+Downstream of FOLIO, the FOLIO adapter harvests the synced records back into the catalogue pipeline, and Goobi finds them through FOLIO's Z39.50 server when digital production create a process (RFC 091).
 
-## Module layout
+## How a run works
 
-| Module                 | Responsibility                                                       |
-| ---------------------- | -------------------------------------------------------------------- |
-| `axiell_folio_sync.py` | Lambda/ECS/CLI entrypoints; builds real dependencies          |
-| `axiell_adapter_read.py` | Adapter-store read (changed rows + superseded-GUID deletions)      |
-| `run_axiell_folio_sync.py` | The select → map → upsert loop over adapter rows                 |
-| `mapping/`             | MARC → FOLIO payload mapping and record selection (single source of truth): `marc` (MARCXML primitives + `CanonicalRecord`), `config` (field table), `builders`, `payloads` |
-| `folio/`               | FOLIO client seam: `okapi` (OKAPI credential resolution), `callables` (`FolioInventoryOps` protocol), `ref_cache` (tenant reference-data UUIDs) |
-| `upsert/`              | FOLIO Inventory write layer: `entities` (single-entity ops), `writer` (create/update), `reconcile` (suppress/delete cascade) |
-| `results.py`           | Upsert outcome models (`UpsertResult` / `GuidCascadeResult` …)       |
-| `models.py` / `report.py` | Step event/response/report-entry models; the S3 + CloudWatch run report |
+1. The Axiell adapter harvests a 15-minute window from Collections over OAI-PMH, writes the changed records to its Iceberg table as a changeset, runs its reconcile step, and emits `axiell.adapter.completed` (or `axiell_uat.adapter.completed`) with the run's `changeset_ids`, `job_id` and `transformer_type`.
+2. An EventBridge rule per source starts the sync state machine, which invokes the Lambda (`adapters.steps.axiell_folio_sync.axiell_folio_sync.lambda_handler`). The state machine also decides the run's FOLIO target and whether it is a dry run (see [Dry runs](#dry-runs)).
+3. The Lambda logs in to FOLIO and loads the tenant's reference data (locations, material types, loan types, instance statuses and so on) into `RefCache`, which is loaded afresh on every run.
+4. It reads the changed rows for those changesets through `AxiellChangesetReader`, using the source adapter's own config (`AXIELL_CONFIG` or `AXIELL_UAT_CONFIG`). The same reader supplies the adapter's deletion facts.
+5. The first pass decides what to do with each changed record and writes it to FOLIO (see [Which records are synced](#which-records-are-synced)).
+6. The second pass actions records deleted in Collections (see [Deletions](#deletions)).
+7. The run writes one JSON report to S3, publishes CloudWatch metrics, and posts a summary of any failed records to Slack.
 
-The OKAPI HTTP client itself lives in [`clients/folio_client`](../../../clients/folio_client/).
+```mermaid
+sequenceDiagram
+    participant A as Axiell adapter
+    participant E as EventBridge
+    participant S as State machine
+    participant L as Sync Lambda
+    participant T as Adapter tables
+    participant F as FOLIO
+    participant R as S3 and Slack
+    A->>T: write changeset
+    A->>E: axiell.adapter.completed
+    E->>S: start execution
+    S->>L: invoke
+    L->>F: log in, load ref data
+    L->>T: read changes and deletions
+    loop each changed record
+        L->>F: create or update
+    end
+    loop each deleted GUID
+        L->>F: delete item, holdings, instance
+    end
+    L->>R: report and failures
+```
 
-## Dry run
+## Which records are synced
 
-The step is dry-run by default: payloads are built and upsert actions are planned and logged, but nothing is written
-to FOLIO. Note that dry runs still *read* from FOLIO (reference data and existence lookups), so valid credentials are
-required either way.
+A record is synced when it is item-level (MARC `351 $c` is `ITEM`) and has Harvest ticked in Collections (MARC `980 $a` present). Records at any other level are skipped.
 
-The default comes from the `DRY_RUN` env var (Terraform `dry_run_default`, currently `true`); an explicit `dry_run`
-field on the event overrides it per run. Scheduled UAT runs write to the test environment because the state machine passes
-them `dry_run = false`; live runs get no `dry_run`, so `DRY_RUN` keeps them dry. A run that targets `prod` is always a dry run, whatever the event or `DRY_RUN`
-says, until production writes are switched on. Flip `dry_run_default` to `false` in Terraform only after validating a dry
-run's manifest.
+```mermaid
+flowchart TD
+    start["Changed record"] --> level{"Item level?"}
+    level -->|no| skip["Skipped"]
+    level -->|yes| harvest{"Harvest ticked?"}
+    harvest -->|no| unflag["Suppressed"]
+    harvest -->|yes| maps{"Maps?"}
+    maps -->|yes| withheld{"Withheld?"}
+    withheld -->|no| write["Written, visible"]
+    withheld -->|yes| hidden["Written, hidden"]
+    maps -->|no| failwithheld{"Withheld?"}
+    failwithheld -->|yes| hidewithheld["Hidden"]
+    failwithheld -->|no| missing{"Field missing?"}
+    missing -->|yes| hide["Hidden, up to 50 a run"]
+    missing -->|no| leave["Left as it was"]
+```
 
-## Configuration
+In the diagram, withheld means not published to the web or ticked for deletion, a missing field means no title, material type or normal location, and hidden means the record's existing FOLIO records are hidden from discovery but stay visible to staff. The sections below give the MARC fields and the details.
 
-Environment variables (injected by Terraform in Lambda):
+### Harvest unticked
 
-| Env var              | Description                                                          |
-| -------------------- | -------------------------------------------------------------------- |
-| `OKAPI_SECRET_PARAM` | SSM path to the OKAPI credentials SecureString                       |
-| `OKAPI_TEST_SECRET_PARAM` | The same, for the EBSCO FOLIO test environment                  |
-| `OKAPI_DEV_SECRET_PARAM` | The same, for the FOLIO dev sandbox (set only when it is enabled in Terraform) |
-| `FOLIO_TARGET`       | `prod`, `test` or `dev` when the event names none; `test` in code, `prod` in Terraform |
-| `MANIFEST_S3_BUCKET` | Bucket for JSON run reports                                          |
-| `DRY_RUN`            | Default dry-run behaviour (`true` unless overridden by the event)    |
-| `HARD_DELETE`        | Delete rather than suppress in Pass 2 (`false` in code, `true` in Terraform; the event overrides) |
-| `FAILURE_NOTIFICATION_TOPIC_ARN` | Chatbot SNS topic for the failed-records summary; unset (Terraform `failure_notifications_enabled` false) posts nothing |
-| `FAILURE_NOTIFICATION_SLACK_GROUP_ID` | Slack user group the summary mentions (Terraform `failure_notification_slack_group_id`); unset mentions no one |
+An item-level record without the harvest flag has its FOLIO records suppressed (`suppress_by_guid`), never deleted, so unticking Harvest takes it out of FOLIO and ticking it again restores it. Every upsert clears the suppression flags. These are counted in `unflagged`.
 
-For local runs, `OKAPI_URL` / `OKAPI_TENANT` / `OKAPI_USERNAME` / `OKAPI_PASSWORD` override the corresponding SSM
-fields (and skip SSM entirely if all four are set).
+### Withheld
 
-## SSM Parameters
+A record that is not published to the web (MARC `981 $a` is `no`) or is ticked for deletion (MARC `985 $a`) is still synced, with `discoverySuppress` set on all three FOLIO records and `staffSuppress` left clear. Staff can work with it and the public catalogue does not show it. Publishing the record clears the flag on the next run. The two checkbox rules are the Axiell transformer's own (`transformers/axiell/publish_to_web.py`). These are counted in `withheld`.
 
-| Parameter                                              | Description                                        |
-| ------------------------------------------------------ | -------------------------------------------------- |
-| `/catalogue_pipeline/axiell-folio-sync/okapi_credentials` | SecureString JSON: `url`, `tenant`, `username`, `password` |
-| `/catalogue_pipeline/axiell-folio-sync/okapi_credentials_test` | The same, for the test environment |
-| `/catalogue_pipeline/axiell-folio-sync/okapi_credentials_dev` | The same, for the dev sandbox |
+### Fails to map
 
-The parameter is seeded with placeholders by Terraform; real values are set out-of-band.
+A record that fails to map is not written. FOLIO would keep the last good sync, which may no longer be true, because the record may have been closed or withheld in the same edit. Whether its existing FOLIO records are hidden from discovery (`hide_by_guid`) depends on the record and the error, as below. Hidden records stay visible to staff until the record is corrected in Collections. These records are counted in `failed`, and in `unmapped_hidden` when something was hidden.
 
-## Run reports
+A withheld record that fails to map is hidden whatever the error, because it should not be in the public catalogue. These hides are not capped.
 
-Each run writes a single JSON report to the manifest bucket (`wellcomecollection-axiell-folio-sync-manifests`,
-expiring after 365 days, set by `manifest_retention_days`):
+A published record without a title, material type or normal location is hidden too. A harvest that lost a mandatory field would fail every record this way, so one run hides at most 50 published records for a missing field (`MAX_MISSING_FIELD_HIDES`). The rest are left as they were, counted in `unmapped_hide_capped` and logged as errors. Records an earlier attempt already hid count towards the 50, so a retry does not hide more.
 
-* `manifests/<source>/<job_id>.json` (source `axiell` or `axiell_uat`, because the two adapters' runs share job ids) — counts, the successfully synced records with per-entity actions (`successful`), and
-  per-record errors with the failing stage (`errors`)
+A published record that has every mandatory field but fails for another reason is not hidden. A value missing from a mapping table or from the FOLIO tenant may be a fault in the table, the tenant or a deploy rather than in the record, and hiding on it could hide every synced record. The record is reported to Collections Information.
 
-The report is written on dry runs too, so a dry run can be validated before flipping `dry_run_default`. This uses the
-shared `PipelineReport` machinery (`utils/reporting.py`), following the consolidated run-artefact convention
-introduced for the transformers and ID minter in
-[#3468](https://github.com/wellcomecollection/catalogue-pipeline/pull/3468).
+The sync and the Axiell transformer differ in two places. A record with no recognisable `981 $a` fails with a mapping error and its FOLIO records are left alone, because the Collections stylesheet emits the marker on every record and its absence points to a harvest fault. The transformer suppresses such a record. The transformer also suppresses `AMSG` resource guides, which the sync does not check for.
 
-The report also records the FOLIO account the run used (`folio_account`), and each successful and deletion entry
-records the FOLIO id of every instance, holdings and item it actioned. That is enough to produce the FOLIO activity
-log, one line per write with its time, FOLIO instance (prod, test or dev), account, action and record id, without
-going back to FOLIO. Writes made before a failed upsert, and any rollback deletes, are logged too:
+## How FOLIO records are identified
+
+Every FOLIO id comes from the record's Axiell GUID (MARC `001`, itself a UUID). The instance takes the GUID as its id, and the holdings and item take a UUIDv5 derived from the GUID (`mapping/config.py`). The ids and the links between the three records are computed before anything is written, so a run can be replayed safely: the sync looks each record up by id, then creates or updates it.
+
+The sync sends no hrid, so FOLIO assigns one from the tenant's sequence. The GUID is not written anywhere else in FOLIO; staff reach it through the instance, whose id it is. The instance carries the `Synched by Axiell` instance status, which marks it as mastered in Collections.
+
+Records are written in instance, holdings, item order. If a later write fails, the sync deletes what it created earlier in that record's write, on a best-effort basis. On update, the sync replaces the identifiers and item notes of the types it writes, the access statistical codes it sets, and its own location administrative note, and keeps everything else added in FOLIO. An identifier or item note of one of the sync's own types, today the "Local identifier" type and the item note types the mapping sets, is overwritten even if it was edited in FOLIO. The item status follows Collections only while FOLIO holds a status the sync itself sets (`SYNC_ITEM_STATUSES`). Once circulation has moved an item to another status, such as Checked out, the update leaves FOLIO's status alone, so a sync cannot undo a loan or request.
+
+## Deletions
+
+A record hard deleted in Collections reaches the sync in one of two ways, and both are actioned in the second pass, after every upsert (wellcomecollection/platform#6833).
+
+- **A tombstone**, when the record's collectId is not reused. The adapter writes `deleted=true` when the OAI-PMH server reports the record deleted, and keeps its last content. The sync takes the GUID from that content's `001` and drops any GUID that another record still holds in the reconciler store (`guids_held_by_other_records`), since acting on it would delete that record's FOLIO records. A tombstone with no content cannot have been synced and is passed over.
+- **A deletion fact**, when the collectId is reused for a new record. The adapter's reconcile step writes the superseded GUID to Iceberg before the completed event fires, so the sync picks it up in the same run (see [Axiell deletion reconciliation](../../transformers/README.md#axiell-deletion-reconciliation)). `iter_deletions()` re-checks each fact against the current reconciler mappings and drops any GUID a live record has reclaimed.
+
+The sync then works child first, item, holdings and instance, in one of two modes:
+
+| Mode | Set by | What it does |
+| --- | --- | --- |
+| Hard delete | `HARD_DELETE`, `true` in Terraform, as agreed with Collections Information | `delete_by_guid` deletes all three records. FOLIO enforces referential integrity, so the cascade stops before the parent if a child delete fails. A 404 counts as done, so repeated facts are safe. |
+| Suppress | `HARD_DELETE=false`, the code default | `suppress_by_guid` sets `discoverySuppress` on all three and `staffSuppress` on the instance, the only one of the three with that field. Records already suppressed are reported as `already_suppressed` and not written. |
+
+The event's `hard_delete` field overrides `HARD_DELETE` for a single run. A failure on one GUID is recorded as an error and does not stop the run.
+
+## Dry runs
+
+A dry run builds every payload and plans every write, and logs and reports them, but writes nothing to FOLIO. It still reads from FOLIO, so it needs valid credentials.
+
+The state machine passes `dry_run = false` for UAT runs, so they write to the test environment. Other runs get no `dry_run` unless the event sets one, so the Lambda's `DRY_RUN` default applies, and Terraform keeps that `true` while the default target is production. Separately, the Lambda keeps every production run dry whatever the event or `DRY_RUN` say, until production writes are switched on.
+
+## Run reports and failures
+
+Each run writes one JSON report to `s3://wellcomecollection-axiell-folio-sync-manifests/manifests/<source>/<job_id>.json`, where the source is `axiell` or `axiell_uat` because the two adapters' runs share job ids. Reports expire after 365 days (`manifest_retention_days`). Dry runs write a report too, so a dry run can be checked before writes are switched on. The report holds the counts, every synced record with the FOLIO id and action for each of its three records, every deletion with its `reason` (`superseded`, `tombstone`, `unflagged` or `unmapped`), every error with the stage it failed at, and the FOLIO account the run used.
+
+That is enough to produce the FOLIO activity log, one line per write, without going back to FOLIO:
 
 ```bash
 AWS_PROFILE=platform-developer uv run python scripts/axiell_folio_activity_log.py \
   s3://wellcomecollection-axiell-folio-sync-manifests/manifests/<source>/<job_id>.json --out activity.csv
 ```
 
-## Failed records
+Each error carries a `reason` that names the cause without the record's own values, such as `Missing normal location (MARC 984$b)`, so records that failed for the same cause share one (`failures.py`). It also carries the Axiell record id and object number, which is how staff find the record in Collections.
 
-Each error entry in the report carries a `reason`: the cause without the record's own values, such as
-`Missing normal location (MARC 984$b)` or `FOLIO refused to create the item (422): <FOLIO's message>`, so every record
-that failed for the same cause shares one (`failures.py`, and the `reason` on each `MappingError`). It also carries the
-Axiell record id and, where the record has one, its object number, which is how staff find it in Collections.
+When a run that wrote to FOLIO has failures, `failure_notifier.py` posts a summary to Collections Information's Slack channel through AWS Chatbot (`infra/adapters/axiell_folio_sync_notifications.tf`). It groups the failures by reason, largest group first, shows up to 10 records under each of up to 10 reasons, and links to the full list as an HTML page and a CSV written beside the report (`failure_report.py`). Dry runs post nothing. A posting error is logged and does not fail the run, because failing after the writes would make Step Functions retry the whole changeset.
 
-When `FAILURE_NOTIFICATION_TOPIC_ARN` is set, a run that wrote to FOLIO and had failures posts a summary through that
-Chatbot topic (`failure_notifier.py`): the failures grouped by reason, largest first, with a count for each, up to 10
-records under each reason and up to 10 reasons, and links to the full list. The full list is written beside the run
-report as an HTML page to read (`<job_id>.failures.html`) and a CSV to sort and filter (`<job_id>.failures.csv`), by
-`failure_report.py`; if neither can be written, the summary links to the run report instead. Terraform sends it to
-Collection Information's channel (`infra/adapters/axiell_folio_sync_notifications.tf`).
-With `FAILURE_NOTIFICATION_SLACK_GROUP_ID` set, it opens by mentioning that Slack user group, for a channel where they
-would not otherwise be notified. Dry runs post nothing.
-Posting never fails the run: an error there is logged, because failing the run after its writes would make Step
-Functions retry the whole changeset.
+A failed record does not fail the run. A run that fails as a whole (the FOLIO login, the adapter read, a Lambda timeout) fails its Step Functions execution, which alarms in the platform channel (`cloudwatch.tf` in the module). Such a run writes no report, so start from the execution's error and the log group `/aws/stepfunctions/axiell-folio-sync-adapter-pipeline`. A timeout is not retried, because each attempt starts the changeset from the beginning; other Lambda errors are retried up to three times.
 
-A record that fails does not fail the execution. A run that fails as a whole (the FOLIO login, the adapter read, a
-Lambda timeout) fails its Step Functions execution, which alarms in the platform channel (`cloudwatch.tf` in the
-module). Such a run writes no report, so its logs are the record of it.
+## Configuration
+
+Terraform sets these environment variables on the Lambda.
+
+| Env var | Description |
+| --- | --- |
+| `OKAPI_SECRET_PARAM` | SSM path to the production OKAPI credentials |
+| `OKAPI_TEST_SECRET_PARAM` | The same, for the test environment |
+| `OKAPI_DEV_SECRET_PARAM` | The same, for the dev sandbox; set only when it is enabled |
+| `FOLIO_TARGET` | `prod`, `test` or `dev`, used when the event names none; `test` in code, `prod` in Terraform |
+| `MANIFEST_S3_BUCKET` | Bucket for run reports |
+| `DRY_RUN` | Default dry-run behaviour; the event overrides it |
+| `HARD_DELETE` | Delete rather than suppress in the second pass; `false` in code, `true` in Terraform; the event overrides it |
+| `FAILURE_NOTIFICATION_TOPIC_ARN` | Chatbot SNS topic for the failed-records summary; unset posts nothing |
+| `FAILURE_NOTIFICATION_SLACK_GROUP_ID` | Slack user group the summary mentions; unset mentions no one |
+
+The OKAPI credentials are SecureString JSON (`url`, `tenant`, `username`, `password`) in SSM. Terraform seeds them with placeholders and the real values are set by hand.
+
+| Parameter | Target |
+| --- | --- |
+| `/catalogue_pipeline/axiell-folio-sync/okapi_credentials` | Production |
+| `/catalogue_pipeline/axiell-folio-sync/okapi_credentials_test` | Test environment |
+| `/catalogue_pipeline/axiell-folio-sync/okapi_credentials_dev` | Dev sandbox |
+
+For local runs from the live adapter, `OKAPI_URL`, `OKAPI_TENANT`, `OKAPI_USERNAME` and `OKAPI_PASSWORD` override the SSM fields, and SSM is skipped if all four are set. A UAT run refuses these overrides, so that a UAT run cannot be pointed at another FOLIO environment; leave them unset and set `OKAPI_TEST_SECRET_PARAM` to the test parameter instead.
 
 ## Running locally
+
+Set the `OKAPI_*` overrides first for the live examples, and only `OKAPI_TEST_SECRET_PARAM` for the UAT one.
 
 ```bash
 # Dry run against 5 sample records from the production S3 Tables catalog
 AWS_PROFILE=platform-developer uv run python -m adapters.steps.axiell_folio_sync.axiell_folio_sync \
   --use-cli --job-id local-test-1 --sample-limit 5 --use-rest-api-table
 
-# Specific changesets; pass --live to disable dry run and write to FOLIO
+# Specific changesets; pass --live to write to FOLIO
 AWS_PROFILE=platform-developer uv run python -m adapters.steps.axiell_folio_sync.axiell_folio_sync \
-  --use-cli --job-id my-job-123 --changeset-ids <changeset-id> --use-rest-api-table
+  --use-cli --job-id my-job-123 --changeset-ids CHANGESET_ID --use-rest-api-table
 
 # From the UAT adapter's table, always to the FOLIO test environment
 AWS_PROFILE=platform-developer uv run python -m adapters.steps.axiell_folio_sync.axiell_folio_sync \
   --use-cli --job-id uat-test-1 --source axiell_uat --sample-limit 5 --use-rest-api-table
 ```
 
-Set the `OKAPI_*` environment variables first (see Configuration above).
+## Module layout
 
-## Infrastructure
+| Module | Responsibility |
+| --- | --- |
+| `axiell_folio_sync.py` | Lambda, ECS and CLI entrypoints; builds the real dependencies |
+| `axiell_adapter_read.py` | Reads changed rows and deletion facts from the adapter store |
+| `run_axiell_folio_sync.py` | The select, map and upsert loop over adapter rows |
+| `mapping/` | MARCXML to FOLIO payloads and record selection: `marc` (MARCXML parsing and `CanonicalRecord`), `config` (field table and id derivation), `builders`, `payloads` |
+| `folio/` | FOLIO client seam: `okapi` (credentials), `callables` (the `FolioInventoryOps` protocol), `ref_cache` (tenant reference data) |
+| `upsert/` | FOLIO writes: `entities` (single-record operations), `writer` (create and update), `reconcile` (suppress and delete cascades) |
+| `results.py` | Upsert outcome models |
+| `models.py`, `report.py` | Event, response and report models; the S3 report and CloudWatch metrics |
+| `failures.py`, `failure_report.py`, `failure_notifier.py` | Failure reasons, the HTML and CSV lists, and the Slack summary |
 
-Terraform lives in [`infra/adapters/modules/axiell_folio_sync`](../../../../infra/adapters/modules/axiell_folio_sync/):
-the Lambda (running the shared `unified_pipeline_lambda` image), the Step Function, the EventBridge rule, the manifest
-bucket, the SSM parameter, and IAM.
+The OKAPI HTTP client is in [`clients/folio_client`](../../../clients/folio_client/).
 
-Code changes reach the Lambda through CI: merging to main builds the image, and the catalogue pipeline deploy workflow
-points the function at the `prod` tag along with the other adapter lambdas. To try unmerged code, push a `:dev` image
-with `./scripts/deploy_lambda.sh axiell-folio-sync-adapter-lambda`; the next deploy from main replaces it.
+## Infrastructure and deployment
+
+Terraform is in [`infra/adapters/modules/axiell_folio_sync`](../../../../infra/adapters/modules/axiell_folio_sync/), called from `infra/adapters/main.tf`. It holds the Lambda, the state machine, the EventBridge rules, the report bucket, the SSM parameters, the alarms and IAM. The Lambda runs outside a VPC, since the EBSCO-hosted environments are public SaaS, and joins the catalogue VPC only when the dev sandbox target is enabled.
+
+The Lambda runs the shared `unified_pipeline_lambda` image with its entrypoint overridden. Merging to main builds the image, and the catalogue pipeline deploy workflow points the function at the `prod` tag along with the other adapter Lambdas. To try unmerged code, push a `:dev` image with `./scripts/deploy_lambda.sh axiell-folio-sync-adapter-lambda`; the next deploy from main replaces it.
