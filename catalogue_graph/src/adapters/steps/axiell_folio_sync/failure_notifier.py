@@ -40,7 +40,7 @@ MAX_RECORDS_PER_REASON = 10
 _MAX_TEXT = 7_000
 # Slack advises keeping a message under 4,000 characters, and the upload's
 # comment is posted as a message.
-_MAX_SLACK_TEXT = 3_500
+MAX_SLACK_TEXT = 3_500
 
 
 _RECORD_COLUMNS = "Object number (Record id)"
@@ -79,10 +79,24 @@ def _title(report: AxiellFolioSyncReport) -> str:
     return failure_title(report)
 
 
+def _omitted_notice(hidden: list[tuple[str, list[SyncErrorEntry]]]) -> list[str]:
+    """The line naming the reasons left out of the summary, if any were."""
+    if not hidden:
+        return []
+    return [
+        f"And {_plural(len(hidden), 'more reason')}, covering "
+        f"{_plural(sum(len(entries) for _, entries in hidden), 'record')}."
+    ]
+
+
 def _summary_lines(
     report: AxiellFolioSyncReport, slack_group_id: str | None, max_text: int
 ) -> list[str]:
     """The body of the summary, up to where the full list is pointed to.
+
+    The lines, joined by newlines, are at most ``max_text`` characters: whole
+    reason groups are added while the summary still fits with its code fences
+    and the notice of the reasons left out.
 
     With a Slack user group id, it opens by mentioning that group, so the
     people who fix the records are notified wherever it is posted.
@@ -109,29 +123,26 @@ def _summary_lines(
         f"{'is' if len(report.errors) == 1 else 'are'} listed below:",
     ]
 
+    def with_records(records: list[str], shown: int) -> list[str]:
+        """The summary with these reason groups shown and the rest noted."""
+        block = ["```", _RECORD_COLUMNS, "", *records, "```"] if records else []
+        return lines + block + _omitted_notice(ordered[shown:])
+
     records: list[str] = []
     shown = 0
     for reason, entries in ordered[:MAX_REASONS]:
-        block = [f"{reason} ({_plural(len(entries), 'record')})"]
-        block += [
+        group = [f"{reason} ({_plural(len(entries), 'record')})"]
+        group += [
             f"- {_record_label(entry)}" for entry in entries[:MAX_RECORDS_PER_REASON]
         ]
         if len(entries) > MAX_RECORDS_PER_REASON:
-            block.append(f"- and {len(entries) - MAX_RECORDS_PER_REASON} more")
-        if len("\n".join(lines + records + block)) > max_text:
+            group.append(f"- and {len(entries) - MAX_RECORDS_PER_REASON} more")
+        candidate = records + ([""] if records else []) + group
+        if len("\n".join(with_records(candidate, shown + 1))) > max_text:
             break
-        records += ([""] if records else []) + block
+        records = candidate
         shown += 1
-    if records:
-        lines += ["```", _RECORD_COLUMNS, "", *records, "```"]
-
-    if shown < len(ordered):
-        hidden = ordered[shown:]
-        lines.append(
-            f"And {_plural(len(hidden), 'more reason')}, covering "
-            f"{_plural(sum(len(entries) for _, entries in hidden), 'record')}."
-        )
-    return lines
+    return with_records(records, shown)
 
 
 def build_failure_message(
@@ -200,15 +211,18 @@ def build_slack_comment(
     """
     if not report.errors:
         return None
-    lines = [f"*{_title(report)}*", ""]
-    lines += _summary_lines(report, slack_group_id, _MAX_SLACK_TEXT)
-    lines += [
+    heading = [f"*{_title(report)}*", ""]
+    closing = [
         "",
         f"The attached CSV and HTML page list all "
         f"{_plural(len(report.errors), 'failed record')}.",
         *next_steps(report.errors),
     ]
-    return "\n".join(lines)
+    # The summary gets what is left of the cap once the heading, the closing
+    # lines and the two newlines joining them to it are counted.
+    budget = MAX_SLACK_TEXT - len("\n".join(heading)) - len("\n".join(closing)) - 2
+    summary = _summary_lines(report, slack_group_id, budget)
+    return "\n".join(heading + summary + closing)
 
 
 def _slack_files(report: AxiellFolioSyncReport) -> list[SlackFile]:

@@ -10,6 +10,7 @@ import pytest
 from adapters.steps.axiell_folio_sync.failure_notifier import (
     MAX_REASONS,
     MAX_RECORDS_PER_REASON,
+    MAX_SLACK_TEXT,
     FailureNotifier,
     build_failure_message,
     build_slack_comment,
@@ -159,6 +160,40 @@ def test_slack_comment_carries_the_title_summary_and_next_step() -> None:
     assert "The attached CSV and HTML page list all 1 failed record." in comment
     assert comment.endswith("Once it is edited, it will be synced to FOLIO again.")
     assert build_slack_comment(sync_report([])) is None
+
+
+@pytest.mark.parametrize("slack_group_id", [None, "S0123ABCD"])
+def test_slack_comment_stays_within_its_cap_with_every_section(
+    slack_group_id: str | None,
+) -> None:
+    # Long reasons and object numbers, more reasons than are shown, and both
+    # next steps: the summary alone would use the whole budget, so the title,
+    # the attachment line and the next steps must still fit around it.
+    errors = [
+        error_entry(
+            reason * 100 + n,
+            f"FOLIO refused to create the item (422): {'x' * 150} {reason}"
+            if reason
+            else "Could not reach FOLIO",
+            f"MS.{'9' * 30}.{n}",
+        )
+        for reason in range(MAX_REASONS + 5)
+        for n in range(MAX_RECORDS_PER_REASON + 3)
+    ]
+
+    comment = build_slack_comment(sync_report(errors), slack_group_id)
+
+    assert comment is not None
+    assert len(comment) <= MAX_SLACK_TEXT
+    # Whole sections, with the code block closed and the omitted reasons noted.
+    assert comment.startswith(f"*{len(errors)} failures in the Axiell to FOLIO sync*")
+    assert comment.count("```") == 2
+    assert "more reasons, covering" in comment
+    assert f"The attached CSV and HTML page list all {len(errors)} failed records." in (
+        comment
+    )
+    assert comment.endswith(PLATFORM_NEXT_STEP)
+    assert NEXT_STEP in comment
 
 
 def test_slack_comment_for_an_outage_does_not_ask_for_record_fixes() -> None:
