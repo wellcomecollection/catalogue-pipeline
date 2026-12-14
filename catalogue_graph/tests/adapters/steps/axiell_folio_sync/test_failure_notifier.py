@@ -63,18 +63,18 @@ def test_failures_grouped_by_reason_largest_first() -> None:
     assert "*FOLIO:* FOLIO test" in text
     assert (
         "*Changesets:* cs1\n\n4 failed records, grouped by reason, are listed below:\n"
-        "```\nObject number | Record id\n\n"
+        "```\nObject number (Record id)\n\n"
         "Missing normal location (MARC 984$b) (2 records)\n"
     ) in text
     # The records end in a closed code block, before the link.
-    assert "- MS.1 | collect:1\n```\n<https://s3.console.aws.amazon.com/" in text
+    assert "- MS.1 (collect:1)\n```\n<https://s3.console.aws.amazon.com/" in text
     assert text.index("Missing normal location (MARC 984$b) (2 records)") < text.index(
         "Missing title (MARC 245$a) (1 record)"
     )
     # Named by object number where the record has one, else by record id.
-    assert "- MS.2 | collect:2" in text
+    assert "- MS.2 (collect:2)" in text
     # A record with no object number still shows the column, as "none".
-    assert "- none | collect:3" in text
+    assert "- none (collect:3)" in text
     assert "Cause not recorded (1 record)" in text
 
 
@@ -111,7 +111,7 @@ def test_bulk_failure_is_capped_per_reason_and_by_reason() -> None:
     text = message.text
     # The large group shows its first records; the other reasons have one each,
     # and only MAX_REASONS reasons are shown in all.
-    assert text.count("- none | collect:") == MAX_RECORDS_PER_REASON + MAX_REASONS - 1
+    assert text.count("- none (collect:") == MAX_RECORDS_PER_REASON + MAX_REASONS - 1
     assert f"- and {50 - MAX_RECORDS_PER_REASON} more" in text
     assert "And 3 more reasons, covering 3 records." in text
     assert len(text) <= 8000
@@ -155,7 +155,7 @@ def test_slack_comment_carries_the_title_summary_and_next_step() -> None:
     assert comment is not None
     assert comment.startswith("*1 failure in the Axiell to FOLIO sync*\n")
     assert "*Axiell Collections:* AxC UAT" in comment
-    assert "- MS.1 | collect:1" in comment
+    assert "- MS.1 (collect:1)" in comment
     assert "The attached CSV and HTML page list all 1 failed record." in comment
     assert comment.endswith("Once it is edited, it will be synced to FOLIO again.")
     assert build_slack_comment(sync_report([])) is None

@@ -43,16 +43,16 @@ _MAX_TEXT = 7_000
 _MAX_SLACK_TEXT = 3_500
 
 
-_RECORD_COLUMNS = "Object number | Record id"
+_RECORD_COLUMNS = "Object number (Record id)"
 
 
 def _record_label(entry: SyncErrorEntry) -> str:
-    """A record's object number and record id, in the columns of _RECORD_COLUMNS.
+    """A record's object number with its record id in brackets, as _RECORD_COLUMNS.
 
     Staff find a record in Collections by its object number, so it is shown
     first, and as "none" when the record has none rather than left out.
     """
-    return f"{entry.object_number or 'none'} | {entry.record_id or entry.source_id}"
+    return f"{entry.object_number or 'none'} ({entry.record_id or entry.source_id})"
 
 
 def _plural(count: int, word: str) -> str:
