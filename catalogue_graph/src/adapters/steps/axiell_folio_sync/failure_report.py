@@ -172,10 +172,12 @@ def render_failure_report(report: AxiellFolioSyncReport) -> str:
     return "\n".join(parts)
 
 
+# Staff find a record in Collections by its object number, so the record's
+# identifiers come first.
 _CSV_COLUMNS = [
-    "Reason",
     "Object number",
-    "Record",
+    "Record id",
+    "Reason",
     "Stage",
     "Changeset",
     "Detail",
@@ -207,9 +209,9 @@ def render_failure_csv(report: AxiellFolioSyncReport) -> bytes:
     for reason, entries in group_failures(report.errors):
         for entry in entries:
             row = [
-                reason,
                 entry.object_number or "",
                 entry.record_id or entry.source_id,
+                reason,
                 entry.stage,
                 entry.changeset_id,
                 _detail(entry),

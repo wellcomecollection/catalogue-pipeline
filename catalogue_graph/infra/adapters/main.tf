@@ -144,4 +144,14 @@ module "axiell_folio_sync" {
   # axiell_folio_sync_notifications.tf).
   failure_notifications_enabled  = true
   failure_notification_topic_arn = aws_sns_topic.axiell_folio_sync_failures.arn
+
+  # The CSV of failed records is uploaded to the same channel by a Slack app,
+  # once its token is set (see axiell_folio_sync_notifications.tf). The channel
+  # is passed only once its parameter holds a channel id, which is what turns
+  # the upload on.
+  failure_slack_token_parameter_name = aws_ssm_parameter.axiell_folio_sync_slack_bot_token.name
+  failure_slack_token_parameter_arn  = aws_ssm_parameter.axiell_folio_sync_slack_bot_token.arn
+  failure_slack_channel_id = (
+    local.collection_info_sync_channel_set ? local.collection_info_sync_channel_id : null
+  )
 }

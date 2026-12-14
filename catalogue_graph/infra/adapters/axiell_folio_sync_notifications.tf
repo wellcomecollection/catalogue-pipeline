@@ -41,6 +41,19 @@ check "collection_info_sync_channel_id" {
   }
 }
 
+# Set this Slack app bot token manually after installation. It lets the sync
+# upload failed-record CSV and HTML files directly to Slack.
+resource "aws_ssm_parameter" "axiell_folio_sync_slack_bot_token" {
+  name        = "/catalogue_pipeline/axiell-folio-sync/slack_bot_token"
+  description = "Bot token (xoxb-...) of the Slack app that uploads the sync's CSV of failed records"
+  type        = "SecureString"
+  value       = "placeholder"
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+}
+
 resource "aws_sns_topic" "axiell_folio_sync_failures" {
   name = "axiell-folio-sync-failure-notifications"
 }

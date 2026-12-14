@@ -24,6 +24,8 @@ data "aws_iam_policy_document" "sync_ssm_read" {
         aws_ssm_parameter.okapi_credentials_test.arn,
       ],
       aws_ssm_parameter.okapi_credentials_dev[*].arn,
+      # The Slack bot token, for uploading the failed-records CSV and HTML page.
+      local.failure_slack_upload_enabled ? [var.failure_slack_token_parameter_arn] : [],
     )
   }
   statement {

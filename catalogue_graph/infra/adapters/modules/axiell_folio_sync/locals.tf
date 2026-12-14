@@ -17,4 +17,11 @@ locals {
   #
   # Remove this when production writes are wanted.
   dry_run_default = contains(["test", "dev"], local.folio_default_target) ? var.dry_run_default : true
+
+  # The Slack upload of the failed-record files is on when both its token
+  # parameter and its channel are given. Neither decides a count, so values
+  # unknown at plan time are fine here.
+  failure_slack_upload_enabled = (
+    var.failure_slack_token_parameter_name != null && var.failure_slack_channel_id != null
+  )
 }

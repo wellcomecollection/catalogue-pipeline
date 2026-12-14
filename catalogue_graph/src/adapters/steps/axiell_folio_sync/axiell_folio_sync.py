@@ -61,7 +61,11 @@ from typing import Any
 import structlog
 
 from adapters.steps.axiell_folio_sync.axiell_adapter_read import read_rows
-from adapters.steps.axiell_folio_sync.failure_notifier import FailureNotifier
+from adapters.steps.axiell_folio_sync.failure_notifier import (
+    FailureNotifier,
+    SlackUpload,
+    load_slack_token,
+)
 from adapters.steps.axiell_folio_sync.folio import RefCache
 from adapters.steps.axiell_folio_sync.folio.okapi import (
     load_okapi_config,
@@ -165,6 +169,17 @@ def handler(
     # Unset means no failure summary is posted.
     failure_topic = os.environ.get("FAILURE_NOTIFICATION_TOPIC_ARN")
     failure_group = os.environ.get("FAILURE_NOTIFICATION_SLACK_GROUP_ID")
+    # Both set means the CSV and HTML page of failures are uploaded to Slack as
+    # a bot. While the token holds its placeholder, they are written to S3 and
+    # linked from the Chatbot summary; after a failed upload, the Chatbot
+    # summary links to the run report instead.
+    slack_token_param = os.environ.get("FAILURE_SLACK_TOKEN_PARAM")
+    slack_channel = os.environ.get("FAILURE_SLACK_CHANNEL_ID")
+    slack_upload = (
+        SlackUpload(slack_channel, lambda: load_slack_token(slack_token_param))
+        if slack_token_param and slack_channel
+        else None
+    )
 
     okapi = load_okapi_config(folio_target)
     # Logged so a run's manifest can always be tied back to the instance it hit.
@@ -210,7 +225,9 @@ def handler(
         tombstones=tombstones,
         hard_delete=hard_delete,
         failure_notifier=(
-            FailureNotifier(failure_topic, slack_group_id=failure_group)
+            FailureNotifier(
+                failure_topic, slack_group_id=failure_group, slack_upload=slack_upload
+            )
             if failure_topic
             else None
         ),

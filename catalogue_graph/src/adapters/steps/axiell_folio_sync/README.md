@@ -174,6 +174,8 @@ Each error carries a `reason` that names the cause without the record's own valu
 
 When a run that wrote to FOLIO has failures, `failure_notifier.py` posts a summary to Collections Information's Slack channel through AWS Chatbot (`infra/adapters/axiell_folio_sync_notifications.tf`). It groups the failures by reason, largest group first, shows up to 10 records under each of up to 10 reasons, and links to the full list as an HTML page and a CSV written beside the report (`failure_report.py`). Dry runs post nothing. A posting error is logged and does not fail the run, because failing after the writes would make Step Functions retry the whole changeset.
 
+With `FAILURE_SLACK_TOKEN_PARAM` and `FAILURE_SLACK_CHANNEL_ID` set and a bot token in SSM, the run instead uploads the CSV and the HTML page to that channel as a Slack app's bot (`clients/slack_file_uploader.py`), with the summary as their comment, so the full list opens without an AWS sign-in, and nothing is written to S3. Whenever Slack does not post, because the token is still the placeholder, the token cannot be read, or the upload fails (for example `not_in_channel` when the bot has not been invited, a revoked token or a rate limit), the run writes the two files to S3 and posts the Chatbot summary with links to them, as above.
+
 A failed record does not fail the run. A run that fails as a whole (the FOLIO login, the adapter read, a Lambda timeout) fails its Step Functions execution, which alarms in the platform channel (`cloudwatch.tf` in the module). Such a run writes no report, so start from the execution's error and the log group `/aws/stepfunctions/axiell-folio-sync-adapter-pipeline`. A timeout is not retried, because each attempt starts the changeset from the beginning; other Lambda errors are retried up to three times.
 
 ## Configuration
@@ -191,6 +193,8 @@ Terraform sets these environment variables on the Lambda.
 | `HARD_DELETE` | Delete rather than suppress in the second pass; `false` in code, `true` in Terraform; the event overrides it |
 | `FAILURE_NOTIFICATION_TOPIC_ARN` | Chatbot SNS topic for the failed-records summary; unset posts nothing |
 | `FAILURE_NOTIFICATION_SLACK_GROUP_ID` | Slack user group the summary mentions; unset mentions no one |
+| `FAILURE_SLACK_TOKEN_PARAM` | SSM SecureString holding the Slack app's bot token, for uploading the failed-records CSV and HTML page; unset, or a value not starting `xoxb-`, keeps the S3 and Chatbot path |
+| `FAILURE_SLACK_CHANNEL_ID` | Slack channel the CSV and HTML page are uploaded to; needed with `FAILURE_SLACK_TOKEN_PARAM` |
 
 The OKAPI credentials are SecureString JSON (`url`, `tenant`, `username`, `password`) in SSM. Terraform seeds them with placeholders and the real values are set by hand.
 
