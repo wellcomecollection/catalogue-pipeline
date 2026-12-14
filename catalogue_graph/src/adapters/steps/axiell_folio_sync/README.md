@@ -14,7 +14,7 @@ There are two Axiell systems and three FOLIO environments. Each Axiell system sy
 | --- | --- | --- | --- |
 | Collections UAT | `axiell_uat` | FOLIO test environment (EBSCO hosted) | Writing on every adapter run |
 | Collections live | `axiell` | FOLIO production (EBSCO hosted) | Off: Terraform `live_sync_enabled = false` removes the trigger |
-| Either, by hand | | FOLIO dev sandbox (our own, in the catalogue VPC) | Only when `folio_dev_target_enabled` is set; see [the dev instance guide](../../../../docs/axiell-folio-sync-lambda-dev-instance.md) |
+| Collections live, by hand | | FOLIO dev sandbox (our own, in the catalogue VPC) | Only when `folio_dev_target_enabled` is set; see [the dev instance guide](../../../../docs/axiell-folio-sync-lambda-dev-instance.md) |
 
 UAT is a copy of live, so UAT records share GUIDs with live ones. The Lambda therefore holds every UAT run to the test environment whatever the event or `FOLIO_TARGET` say (`SOURCE_FOLIO_TARGETS`). Production writes are not switched on yet, so a run that targets production is always a dry run.
 
@@ -100,8 +100,11 @@ flowchart TD
     maps -->|yes| withheld{"Withheld?<br/>981 $a no, or 985 $a set"}
     withheld -->|no| write["Created or updated, visible"]
     withheld -->|yes| hidden["Created or updated,<br/>hidden from discovery"]
-    maps -->|"no: title, material type<br/>or normal location missing"| hide["Not written; existing records<br/>hidden from discovery"]
-    maps -->|"no: any other error"| leave["Not written; existing<br/>records left as they were"]
+    maps -->|no| failwithheld{"Withheld?"}
+    failwithheld -->|yes| hidewithheld["Not written; existing records<br/>hidden from discovery"]
+    failwithheld -->|no| missing{"Title, material type or<br/>normal location missing?"}
+    missing -->|yes| hide["Not written; existing records hidden<br/>from discovery, at most 50 per run"]
+    missing -->|no| leave["Not written; existing<br/>records left as they were"]
 ```
 
 ### Harvest unticked
@@ -112,13 +115,15 @@ An item-level record without the harvest flag has its FOLIO records suppressed (
 
 A record that is not published to the web (MARC `981 $a` is `no`) or is ticked for deletion (MARC `985 $a`) is still synced, with `discoverySuppress` set on all three FOLIO records and `staffSuppress` left clear. Staff can work with it and the public catalogue does not show it. Publishing the record clears the flag on the next run. The two checkbox rules are the Axiell transformer's own (`transformers/axiell/publish_to_web.py`). These are counted in `withheld`.
 
-### Missing a mandatory field
+### Fails to map
 
-A record without a title, material type or normal location cannot be written. FOLIO would keep the last good sync, which may no longer be true, because the record may have been closed or withheld in the same edit. Its existing FOLIO records are therefore hidden from discovery (`hide_by_guid`) and stay visible to staff until the record is corrected in Collections. A harvest that lost a mandatory field would fail every record this way, so one run hides at most 50 published records for a missing field (`MAX_MISSING_FIELD_HIDES`). The rest are left as they were, counted in `unmapped_hide_capped` and logged as errors. Records an earlier attempt already hid count towards the 50, so a retry does not hide more. Withheld records are not capped. These are counted in `failed`, and in `unmapped_hidden` when something was hidden.
+A record that fails to map is not written. FOLIO would keep the last good sync, which may no longer be true, because the record may have been closed or withheld in the same edit. Whether its existing FOLIO records are hidden from discovery (`hide_by_guid`) depends on the record and the error, as below. Hidden records stay visible to staff until the record is corrected in Collections. These records are counted in `failed`, and in `unmapped_hidden` when something was hidden.
 
-### Other mapping errors
+A withheld record that fails to map is hidden whatever the error, because it should not be in the public catalogue. These hides are not capped.
 
-A value missing from a mapping table or from the FOLIO tenant may be a fault in the table, the tenant or a deploy rather than in the record, and hiding on it could hide every synced record, so these hide nothing. The record is counted in `failed` and reported to Collections Information.
+A published record without a title, material type or normal location is hidden too. A harvest that lost a mandatory field would fail every record this way, so one run hides at most 50 published records for a missing field (`MAX_MISSING_FIELD_HIDES`). The rest are left as they were, counted in `unmapped_hide_capped` and logged as errors. Records an earlier attempt already hid count towards the 50, so a retry does not hide more.
+
+A published record that has every mandatory field but fails for another reason is not hidden. A value missing from a mapping table or from the FOLIO tenant may be a fault in the table, the tenant or a deploy rather than in the record, and hiding on it could hide every synced record. The record is reported to Collections Information.
 
 The sync and the Axiell transformer differ in two places. A record with no recognisable `981 $a` fails with a mapping error and its FOLIO records are left alone, because the Collections stylesheet emits the marker on every record and its absence points to a harvest fault. The transformer suppresses such a record. The transformer also suppresses `AMSG` resource guides, which the sync does not check for.
 
@@ -128,7 +133,7 @@ Every FOLIO id comes from the record's Axiell GUID (MARC `001`, itself a UUID). 
 
 The sync sends no hrid, so FOLIO assigns one from the tenant's sequence. The GUID is not written anywhere else in FOLIO; staff reach it through the instance, whose id it is. The instance carries the `Synched by Axiell` instance status, which marks it as mastered in Collections.
 
-Records are written in instance, holdings, item order. If a later write fails, the sync deletes what it created earlier in that record's write, on a best-effort basis. On update, `identifiers`, `statisticalCodeIds` and notes added in FOLIO are kept alongside the sync's own. The item status follows Collections only while FOLIO holds a status the sync itself sets (`SYNC_ITEM_STATUSES`). Once circulation has moved an item to another status, such as Checked out, the update leaves FOLIO's status alone, so a sync cannot undo a loan or request.
+Records are written in instance, holdings, item order. If a later write fails, the sync deletes what it created earlier in that record's write, on a best-effort basis. On update, the sync replaces the identifiers and item notes of the types it writes, the access statistical codes it sets, and its own location administrative note, and keeps everything else added in FOLIO. An identifier or item note of one of the sync's own types, today the "Local identifier" type and the item note types the mapping sets, is overwritten even if it was edited in FOLIO. The item status follows Collections only while FOLIO holds a status the sync itself sets (`SYNC_ITEM_STATUSES`). Once circulation has moved an item to another status, such as Checked out, the update leaves FOLIO's status alone, so a sync cannot undo a loan or request.
 
 ## Deletions
 
@@ -193,11 +198,11 @@ The OKAPI credentials are SecureString JSON (`url`, `tenant`, `username`, `passw
 | `/catalogue_pipeline/axiell-folio-sync/okapi_credentials_test` | Test environment |
 | `/catalogue_pipeline/axiell-folio-sync/okapi_credentials_dev` | Dev sandbox |
 
-For local runs, `OKAPI_URL`, `OKAPI_TENANT`, `OKAPI_USERNAME` and `OKAPI_PASSWORD` override the SSM fields, and SSM is skipped if all four are set.
+For local runs from the live adapter, `OKAPI_URL`, `OKAPI_TENANT`, `OKAPI_USERNAME` and `OKAPI_PASSWORD` override the SSM fields, and SSM is skipped if all four are set. A UAT run refuses these overrides, so that a UAT run cannot be pointed at another FOLIO environment; leave them unset and set `OKAPI_TEST_SECRET_PARAM` to the test parameter instead.
 
 ## Running locally
 
-Set the `OKAPI_*` environment variables first.
+Set the `OKAPI_*` overrides first for the live examples, and only `OKAPI_TEST_SECRET_PARAM` for the UAT one.
 
 ```bash
 # Dry run against 5 sample records from the production S3 Tables catalog
