@@ -56,7 +56,7 @@ Downstream of FOLIO, the FOLIO adapter harvests the synced records back into the
 
 1. The Axiell adapter harvests a 15-minute window from Collections over OAI-PMH, writes the changed records to its Iceberg table as a changeset, runs its reconcile step, and emits `axiell.adapter.completed` (or `axiell_uat.adapter.completed`) with the run's `changeset_ids`, `job_id` and `transformer_type`.
 2. An EventBridge rule per source starts the sync state machine, which invokes the Lambda (`adapters.steps.axiell_folio_sync.axiell_folio_sync.lambda_handler`). The state machine also decides the run's FOLIO target and whether it is a dry run (see [Dry runs](#dry-runs)).
-3. The Lambda logs in to FOLIO and loads the tenant's reference data (locations, material types, loan types, instance statuses and so on) into `RefCache`, which is reused across warm starts.
+3. The Lambda logs in to FOLIO and loads the tenant's reference data (locations, material types, loan types, instance statuses and so on) into `RefCache`, which is loaded afresh on every run.
 4. It reads the changed rows for those changesets through `AxiellChangesetReader`, using the source adapter's own config (`AXIELL_CONFIG` or `AXIELL_UAT_CONFIG`). The same reader supplies the adapter's deletion facts.
 5. The first pass decides what to do with each changed record and writes it to FOLIO (see [Which records are synced](#which-records-are-synced)).
 6. The second pass actions records deleted in Collections (see [Deletions](#deletions)).
