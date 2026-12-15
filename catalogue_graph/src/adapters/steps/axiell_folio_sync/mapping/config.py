@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 
 # Bumped whenever the mapping rules change; stamped into every payload's meta.
-VERSION = "3.7.0"
+VERSION = "3.8.0"
 
 
 # ── record selection (RFC 090 §Record selection) ─────────────────────────────
@@ -201,6 +201,13 @@ AXIELL_LOCATION_NOTE_PREFIX = "Axiell Current Location"
 # replaced on update, including one added by hand in FOLIO.
 AXIELL_CURRENT_LOCATION_NOTE_TYPE = "Axiell Current Location"
 AXIELL_NORMAL_LOCATION_NOTE_TYPE = "Axiell Normal Location"
+# FOLIO item note type for the AxC hazards, one note per hazard. Like the
+# location note types, it must exist in the tenant, and every existing note of
+# this type is replaced on update, including one added by hand in FOLIO.
+HAZARD_NOTE_TYPE = "Hazards note"
+# The repeatable MARC field the XSLT writes each AxC hazard to: $b the hazard
+# code (such as "HAZ-17") and $a its summary (such as "Poison").
+HAZARD_TAG = "986"
 # FOLIO instance identifier type used for the AxC object_number
 # (the (AltRefNo)-prefixed 035$a).
 LOCAL_IDENTIFIER_TYPE = "Local identifier"
@@ -449,6 +456,25 @@ NORMAL_LOCATION_NOTE_TYPE_FIELD = FieldMap(
     default=AXIELL_NORMAL_LOCATION_NOTE_TYPE,
     label="item note type",
 )
+# The note type of the hazard notes. A FieldMap cannot read a repeatable field,
+# so builders._hazard_notes reads 986 itself; this row only resolves the type.
+# The record fails when it has a hazard and the tenant lacks the type, for the
+# same reason as the location note types.
+HAZARD_NOTE_TYPE_FIELD = FieldMap(
+    None,
+    marc=HAZARD_TAG,
+    resolver="resolve_item_note_type",
+    default=HAZARD_NOTE_TYPE,
+    label="hazard note type",
+)
+# The item note types the sync owns. On update the upsert removes every note of
+# these types before adding the payload's, so a hazard removed in AxC is removed
+# from FOLIO too, rather than kept because the payload no longer carries its type.
+SYNC_ITEM_NOTE_TYPES: tuple[str, ...] = (
+    AXIELL_CURRENT_LOCATION_NOTE_TYPE,
+    AXIELL_NORMAL_LOCATION_NOTE_TYPE,
+    HAZARD_NOTE_TYPE,
+)
 # holdings.sourceId is resolved from a constant, not from any AxC field.
 HOLDINGS_SOURCE_FIELD = FieldMap(
     None,
@@ -502,6 +528,8 @@ FIELDS: tuple[FieldMap, ...] = (
     # → item.barcode. Absent means the payload omits it, so a barcode set in
     # FOLIO is kept. FOLIO rejects a duplicate, which fails the record.
     FieldMap("barcode", marc="876$p"),
+    # The hazards (repeatable 986) are not listed: a row here extracts one
+    # value, so builders._extract_record reads them. See HAZARD_NOTE_TYPE_FIELD.
 )
 
 # Inbound extraction map derived from FIELDS: CanonicalRecord attr → MARC spec.

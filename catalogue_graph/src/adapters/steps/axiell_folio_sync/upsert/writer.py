@@ -111,6 +111,7 @@ def upsert_from_payloads(
                 dry_run=dry_run,
                 stray_notes=result.stray_location_notes,
                 owned_statistical_codes=frozenset(meta.access_statistical_code_ids),
+                owned_item_note_types=frozenset(meta.item_note_type_ids),
             )
             result.item = EntityResult(action=action, id=item_id)
 
