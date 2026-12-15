@@ -79,9 +79,12 @@ DELETED_SHARE = 0.05
 class SystemicDeletionError(ValueError):
     """Too many requested instances came back with no record in one fetch."""
 
-    def __init__(self, deleted: int, requested: int) -> None:
+    def __init__(
+        self, deleted: int, requested: int, rejected: list[RejectedInventoryRecord]
+    ) -> None:
         self.deleted = deleted
         self.requested = requested
+        self.rejected = rejected
         super().__init__(
             f"{deleted} of {requested} requested FOLIO instances came back with no "
             "inventory, which looks like a bad response rather than real deletions"
@@ -211,7 +214,7 @@ class FolioInventoryEnricher:
         if deletions is not None:
             requested = len(set(store_ids))
             if deletions.num_rows > max(DELETED_FLOOR, DELETED_SHARE * requested):
-                raise SystemicDeletionError(deletions.num_rows, requested)
+                raise SystemicDeletionError(deletions.num_rows, requested, rejected)
             rows = deletions if rows is None else pa.concat_tables([rows, deletions])
         if rows is None:
             logger.info(

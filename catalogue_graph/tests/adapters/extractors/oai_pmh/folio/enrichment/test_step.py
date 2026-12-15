@@ -7,7 +7,9 @@ from pyiceberg.table import Table as IcebergTable
 
 from adapters.extractors.oai_pmh.folio.enrichment.enricher import (
     REJECTED_FLOOR,
+    EnrichmentResult,
     FolioInventoryEnricher,
+    SystemicDeletionError,
     SystemicRejectionError,
 )
 from adapters.extractors.oai_pmh.folio.enrichment.models import (
@@ -180,6 +182,59 @@ def test_run_enrichment_reports_rejections_before_failing(
         )
 
     assert reports == [(len(ids), len(ids), True)]
+
+
+class FailingSecondChunkEnricher:
+    """Rejects a record in the first chunk, then fails the second."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls = 0
+
+    def enrich(self, store_ids: list[str]) -> EnrichmentResult:
+        self.calls += 1
+        if self.calls > 1:
+            raise self.error
+        return EnrichmentResult(
+            None, [RejectedInventoryRecord(instance_id="inst-a", reason="bad")]
+        )
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            SystemicDeletionError(
+                2, 2, [RejectedInventoryRecord(instance_id="inst-b", reason="bad")]
+            ),
+            ["inst-a", "inst-b"],
+        ),
+        (RuntimeError("FOLIO unavailable"), ["inst-a"]),
+    ],
+)
+def test_run_enrichment_reports_earlier_rejections_when_a_later_chunk_fails(
+    temporary_table: IcebergTable,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    expected: list[str],
+) -> None:
+    monkeypatch.setattr(folio_enrich, "ENRICHMENT_CHUNK_SIZE", 1)
+    bib_store = AdapterStore(temporary_table, BIB_NAMESPACE)
+    changeset_id = _seed_bib_changeset(bib_store, ["inst-1", "inst-2"])
+    reports: list[tuple[int, list[str | None], bool]] = []
+
+    with pytest.raises(type(error)):
+        run_enrichment(
+            EnrichmentEvent(job_id="job-1", changeset_ids=[changeset_id]),
+            bib_store,
+            FailingSecondChunkEnricher(error),  # type: ignore[arg-type]
+            lambda requested, rejected, failed: reports.append(
+                (requested, [r.instance_id for r in rejected], failed)
+            ),
+        )
+
+    # failed stays reserved for systemic rejection.
+    assert reports == [(2, expected, False)]
 
 
 def test_report_writes_the_rejected_list_only_when_there_is_one() -> None:

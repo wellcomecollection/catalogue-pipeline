@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from adapters.extractors.oai_pmh.folio.enrichment.enricher import (
     FolioInventoryEnricher,
+    SystemicDeletionError,
     SystemicRejectionError,
 )
 from adapters.extractors.oai_pmh.folio.enrichment.models import RejectedInventoryRecord
@@ -85,8 +86,8 @@ def run_enrichment(
 ) -> EnrichmentResponse:
     """Core enrichment logic: changed bib instances -> upserted item rows.
 
-    ``report`` is called with the rejected records before the step fails on
-    systemic rejection too, so the list survives the run that needs it most.
+    ``report`` is called with the rejected records before the step fails too,
+    so the list survives the run that needs it most.
     """
     instance_ids = collect_instance_ids(bib_store, event.changeset_ids)
     logger.info(
@@ -101,8 +102,18 @@ def run_enrichment(
     for chunk in batched(instance_ids, ENRICHMENT_CHUNK_SIZE):
         try:
             update, chunk_rejected = enricher.enrich(list(chunk))
-        except SystemicRejectionError as e:
-            report(len(instance_ids), rejected + e.rejected, True)
+        except Exception as e:
+            # Report what earlier chunks rejected however this one fails.
+            failing = (
+                e.rejected
+                if isinstance(e, SystemicRejectionError | SystemicDeletionError)
+                else []
+            )
+            report(
+                len(instance_ids),
+                rejected + failing,
+                isinstance(e, SystemicRejectionError),
+            )
             raise
         rejected += chunk_rejected
         if update:
