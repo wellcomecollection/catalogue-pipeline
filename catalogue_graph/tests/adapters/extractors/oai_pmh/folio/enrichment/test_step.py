@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid1
 
@@ -10,6 +11,7 @@ from adapters.extractors.oai_pmh.folio.enrichment.enricher import (
     SystemicRejectionError,
 )
 from adapters.extractors.oai_pmh.folio.enrichment.models import (
+    FolioEnrichedInstance,
     InventoryFetch,
     RejectedInventoryRecord,
     parse_inventory_records,
@@ -23,7 +25,7 @@ from adapters.steps.oai_pmh.folio_enrich import (
 from adapters.utils.adapter_store import AdapterStore
 from adapters.utils.iceberg import LocalIcebergTableConfig, get_local_table
 from tests.adapters.conftest import adapter_records_to_table
-from tests.adapters.transformers.folio.helpers import fixture_record
+from tests.adapters.transformers.folio.helpers import fixture_item_ids, fixture_record
 
 BIB_NAMESPACE = "folio"
 INVENTORY_NAMESPACE = "folio-inventory"
@@ -209,3 +211,55 @@ def test_report_writes_the_rejected_list_only_when_there_is_one() -> None:
         report_s3_bucket="bucket",
     )
     assert not clean.publish_to_s3
+
+
+def test_a_newer_datestamp_with_unchanged_marc_is_re_enriched(
+    temporary_table: IcebergTable,
+) -> None:
+    """An item edit advances the datestamp but not the MARC (platform#6815)."""
+    first = datetime(2025, 1, 1, 12, 0, 0, tzinfo=UTC)
+    bib_store = AdapterStore(
+        temporary_table, BIB_NAMESPACE, newer_timestamp_is_change=True
+    )
+    inventory_store = _local_store(INVENTORY_NAMESPACE)
+    before = fixture_record("inst-1")
+    before["items"].pop()
+    client = FakeInventoryClient({"inst-1": before})
+    enricher = FolioInventoryEnricher(client, inventory_store)  # type: ignore[arg-type]
+
+    def harvest(datestamp: datetime) -> list[str]:
+        rows = adapter_records_to_table(
+            [
+                {
+                    "id": "inst-1",
+                    "content": "<record>inst-1</record>",
+                    "last_modified": datestamp,
+                }
+            ],
+            namespace=BIB_NAMESPACE,
+        )
+        update = bib_store.incremental_update(rows)
+        return [update.changeset_id] if update else []
+
+    run_enrichment(
+        EnrichmentEvent(job_id="job-1", changeset_ids=harvest(first)),
+        bib_store,
+        enricher,
+    )
+
+    # An item is added in FOLIO; the harvest returns the same MARC, a day newer.
+    client.responses["inst-1"] = fixture_record("inst-1")
+    changeset_ids = harvest(first + timedelta(days=1))
+    assert changeset_ids
+
+    response = run_enrichment(
+        EnrichmentEvent(job_id="job-2", changeset_ids=changeset_ids),
+        bib_store,
+        enricher,
+    )
+
+    assert response.requested_count == 1
+    assert len(response.items_changeset_ids) == 1
+    rows = inventory_store.get_records_by_changesets(response.items_changeset_ids)
+    stored = FolioEnrichedInstance.from_store_content(rows.to_pylist()[0]["content"])
+    assert [i.id for i in stored.items] == fixture_item_ids()

@@ -22,8 +22,16 @@ from adapters.utils.schemata import ADAPTER_STORE_ARROW_SCHEMA
 class AdapterStore(PipelineStore):
     """Store for adapter content records with incremental updates and snapshot sync."""
 
-    def __init__(self, table: IcebergTable, namespace: str):
+    def __init__(
+        self,
+        table: IcebergTable,
+        namespace: str,
+        *,
+        newer_timestamp_is_change: bool = False,
+    ):
         super().__init__(table, namespace)
+        # FOLIO advances the datestamp for inventory edits the MARC doesn't show.
+        self.newer_timestamp_is_change = newer_timestamp_is_change
 
     @property
     def schema(self) -> pa.Schema:
@@ -31,6 +39,8 @@ class AdapterStore(PipelineStore):
 
     @property
     def _compare_columns(self) -> list[str]:
+        if self.newer_timestamp_is_change:
+            return ["content", "last_modified"]
         return ["content"]
 
     def _transform_incremental_updates(

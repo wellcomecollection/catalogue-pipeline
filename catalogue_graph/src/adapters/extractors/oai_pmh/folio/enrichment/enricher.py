@@ -5,12 +5,14 @@ publish event. Given the bib store ids that changed in a harvest window, it fetc
 their items and holdings from mod-inventory-storage and upserts them into the
 ``folio_inventory_table`` store.
 
-The bib changeset is the trigger, and a bib row only joins one when its MARC
-changes. The ``marc21_withholdings`` 952 carries some item fields (location names,
-call number, material type, volume, barcode, copy number, permanent loan type) but
-not status, statistical codes, notes or anything on holdings, so changes to those
-aren't re-fetched until the next inventory rebuild. See
-wellcomecollection/platform#6815.
+The bib changeset is the trigger. The FOLIO bib store writes a row whenever its OAI
+datestamp advances, not only when its MARC changes, because FOLIO advances the
+datestamp for item and holdings edits that the ``marc21_withholdings`` record doesn't
+show. See wellcomecollection/platform#6815.
+
+A requested instance that comes back with no record (its last holdings deleted or
+suppressed, say) has its live inventory row soft-deleted, so the work drops the
+old items.
 
 Identifier keying: the bib store row ``id`` is the full OAI identifier
 (``oai:<host>:<set>/<instance-uuid>``), but ``items-and-holdings`` is queried by the
@@ -35,6 +37,7 @@ from typing import NamedTuple
 
 import pyarrow as pa
 import structlog
+from pyiceberg.expressions import In
 
 from adapters.extractors.oai_pmh.folio.enrichment.inventory_client import (
     FolioInventoryClient,
@@ -186,6 +189,9 @@ class FolioInventoryEnricher:
         rows, rejected = fetch_inventory_rows(
             self._inventory_client, store_ids, namespace=self._inventory_store.namespace
         )
+        deletions = self._deletions_for_missing(store_ids, rows, rejected)
+        if deletions is not None:
+            rows = deletions if rows is None else pa.concat_tables([rows, deletions])
         if rows is None:
             logger.info(
                 "Enrichment returned no instances to store",
@@ -203,6 +209,51 @@ class FolioInventoryEnricher:
             changeset_id=update.changeset_id if update else None,
             inserted=len(update.inserted_record_ids) if update else 0,
             updated=len(update.updated_record_ids) if update else 0,
+            deleted=deletions.num_rows if deletions is not None else 0,
             rejected=len(rejected),
         )
         return EnrichmentResult(update, rejected)
+
+    def _deletions_for_missing(
+        self,
+        store_ids: list[str],
+        rows: pa.Table | None,
+        rejected: list[RejectedInventoryRecord],
+    ) -> pa.Table | None:
+        """Soft-delete rows for requested ids that came back with no record.
+
+        Only ids with a live row are deleted, so an absent instance isn't rewritten
+        on every run. Rejected ids keep their row until a valid record arrives.
+        """
+        returned = set(rows.column("id").to_pylist()) if rows is not None else set()
+        rejected_uuids = {r.instance_id for r in rejected}
+        missing = [
+            store_id
+            for store_id in dict.fromkeys(store_ids)
+            if store_id not in returned
+            and instance_uuid_from_store_id(store_id) not in rejected_uuids
+        ]
+        if not missing:
+            return None
+
+        live = self._inventory_store.get_active_namespace_records(
+            iceberg_filter=In("id", missing)
+        )
+        if live.num_rows == 0:
+            return None
+
+        timestamp = datetime.now(UTC)
+        return pa.Table.from_pylist(
+            [
+                {
+                    "namespace": self._inventory_store.namespace,
+                    "id": store_id,
+                    "content": None,
+                    "changeset": None,
+                    "last_modified": timestamp,
+                    "deleted": True,
+                }
+                for store_id in live.column("id").to_pylist()
+            ],
+            schema=ADAPTER_STORE_ARROW_SCHEMA,
+        )

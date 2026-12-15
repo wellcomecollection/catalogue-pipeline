@@ -105,6 +105,62 @@ def test_enrich_updates_changed_items(temporary_table: IcebergTable) -> None:
     assert [i.id for i in stored.items] == fixture_item_ids()
 
 
+def test_enrich_soft_deletes_an_instance_that_comes_back_empty(
+    temporary_table: IcebergTable,
+) -> None:
+    client = FakeInventoryClient(
+        {"inst-1": fixture_record("inst-1"), "inst-2": fixture_record("inst-2")}
+    )
+    store = _store(temporary_table)
+    enricher = FolioInventoryEnricher(client, store)  # type: ignore[arg-type]
+    enricher.enrich(["inst-1", "inst-2"])
+
+    # inst-1 loses its last holdings, so the endpoint no longer returns it.
+    del client.responses["inst-1"]
+    update, rejected = enricher.enrich(["inst-1", "inst-2"])
+
+    assert rejected == []
+    assert update is not None
+    assert update.updated_record_ids == ["inst-1"]
+    active = store.get_active_namespace_records().column("id").to_pylist()
+    assert active == ["inst-2"]
+    deleted = store.get_records_by_changesets([update.changeset_id]).to_pylist()
+    assert [(r["id"], r["deleted"]) for r in deleted] == [("inst-1", True)]
+    # The old content is kept so the deletion can be replayed.
+    assert deleted[0]["content"] is not None
+
+    # Already deleted, so a repeat run writes nothing.
+    assert enricher.enrich(["inst-1"]) == (None, [])
+
+
+def test_enrich_writes_nothing_for_an_empty_instance_never_stored(
+    temporary_table: IcebergTable,
+) -> None:
+    store = _store(temporary_table)
+    enricher = FolioInventoryEnricher(FakeInventoryClient({}), store)  # type: ignore[arg-type]
+
+    assert enricher.enrich(["inst-1"]) == (None, [])
+    assert store.get_namespace_records().num_rows == 0
+
+
+def test_enrich_keeps_the_row_of_a_rejected_instance(
+    temporary_table: IcebergTable,
+) -> None:
+    client = FakeInventoryClient({"inst-1": fixture_record("inst-1")})
+    store = _store(temporary_table)
+    enricher = FolioInventoryEnricher(client, store)  # type: ignore[arg-type]
+    enricher.enrich(["inst-1"])
+
+    broken = fixture_record("inst-1")
+    broken["items"][0]["holdingsRecordId"] = "not-in-this-response"
+    client.responses["inst-1"] = broken
+    update, rejected = enricher.enrich(["inst-1"])
+
+    assert update is None
+    assert [r.instance_id for r in rejected] == ["inst-1"]
+    assert store.get_active_namespace_records().column("id").to_pylist() == ["inst-1"]
+
+
 def test_enrich_empty_input_is_noop(temporary_table: IcebergTable) -> None:
     client = FakeInventoryClient({})
     store = _store(temporary_table)
