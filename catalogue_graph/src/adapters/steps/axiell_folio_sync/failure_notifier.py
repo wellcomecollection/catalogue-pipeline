@@ -3,15 +3,15 @@
 Failures are grouped by reason and capped in the summary. With a Slack app's
 bot token, the full list is uploaded to the channel as a CSV and an HTML page,
 with the summary as their comment, so it opens without an AWS sign-in and
-nothing is written to S3. If an upload is tried and fails, the summary is
-posted via Chatbot with a link to the run report, and the two files are not written.
+nothing is written to S3. Otherwise, including when an upload fails, the two
+files are written to S3 and the summary is posted via Chatbot with links to them.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import quote
 
 import boto3
@@ -268,14 +268,12 @@ class FailureNotifier:
 
     With a Slack upload configured and its token set, it uploads the CSV and
     the HTML page of every failed record to the channel, with the summary as
-    their comment, and writes nothing to S3. If that upload fails, it posts
-    the summary through Chatbot with a link to the run report, which holds
-    every failure, and still writes nothing to S3.
+    their comment, and writes nothing to S3.
 
-    Without a Slack upload, or while its token holds the placeholder, it writes
-    the two files beside the run report in S3 and posts the summary through
-    Chatbot, linking to them; one that could not be written is left out, and
-    if neither was, the summary links to the run report instead.
+    Otherwise (no Slack upload, its token still the placeholder, or a failed
+    upload) it writes the two files beside the run report in S3 and posts the
+    summary through Chatbot, linking to them; one that could not be written is
+    left out, and if neither was, the summary links to the run report instead.
 
     Dry runs and runs with no failures write and post nothing. Dry runs make no
     writes to report, and production runs are kept dry until production writes
@@ -298,20 +296,15 @@ class FailureNotifier:
         self.s3_client = s3_client
         self.slack_upload = slack_upload
 
-    def _upload_to_slack(
-        self, report: AxiellFolioSyncReport
-    ) -> Literal["uploaded", "not_tried", "failed"]:
-        """Upload the CSV and the page with the summary, saying how it went.
-
-        "not_tried" means no Slack upload is configured or its token is not set.
-        """
+    def _upload_to_slack(self, report: AxiellFolioSyncReport) -> bool:
+        """Upload the CSV and the page with the summary, returning whether posted."""
         if self.slack_upload is None:
-            return "not_tried"
+            return False
         try:
             token = self.slack_upload.load_token()
             if token is None:
                 logger.info("failure_summary_slack_token_not_set", job_id=report.job_id)
-                return "not_tried"
+                return False
             SlackFileUploader(token, self.slack_upload.http_client).upload(
                 self.slack_upload.channel_id,
                 _slack_files(report),
@@ -319,13 +312,13 @@ class FailureNotifier:
             )
         except Exception:
             logger.exception("failure_summary_not_uploaded", job_id=report.job_id)
-            return "failed"
+            return False
         logger.info(
             "failure_summary_uploaded",
             job_id=report.job_id,
             failures=len(report.errors),
         )
-        return "uploaded"
+        return True
 
     def _write(
         self, report: AxiellFolioSyncReport, key: str, body: bytes, content_type: str
@@ -349,25 +342,23 @@ class FailureNotifier:
         if report.dry_run or not report.errors:
             return
         try:
-            upload = self._upload_to_slack(report)
-            if upload == "uploaded":
+            if self._upload_to_slack(report):
                 return
-            html_report_key = csv_report_key = None
-            # The files are for the Chatbot links only while Slack is not set
-            # up. After a failed upload the summary links to the run report.
-            if upload == "not_tried":
-                html_report_key = self._write(
-                    report,
-                    failure_report_key(report),
-                    render_failure_report(report).encode("utf-8"),
-                    "text/html; charset=utf-8",
-                )
-                csv_report_key = self._write(
-                    report,
-                    failure_csv_key(report),
-                    render_failure_csv(report),
-                    "text/csv; charset=utf-8",
-                )
+            # Slack holds nothing, whether no upload is set up or it failed (bot
+            # not invited, token revoked, rate limited, SSM unreadable), so the
+            # files go to S3 for the Chatbot summary to link to.
+            html_report_key = self._write(
+                report,
+                failure_report_key(report),
+                render_failure_report(report).encode("utf-8"),
+                "text/html; charset=utf-8",
+            )
+            csv_report_key = self._write(
+                report,
+                failure_csv_key(report),
+                render_failure_csv(report),
+                "text/csv; charset=utf-8",
+            )
             message = build_failure_message(
                 report, self.slack_group_id, html_report_key, csv_report_key
             )

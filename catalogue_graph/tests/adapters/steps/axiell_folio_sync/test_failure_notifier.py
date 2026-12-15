@@ -12,6 +12,7 @@ from adapters.steps.axiell_folio_sync.failure_notifier import (
     MAX_RECORDS_PER_REASON,
     MAX_SLACK_TEXT,
     FailureNotifier,
+    SlackUpload,
     build_failure_message,
     build_slack_comment,
     load_slack_token,
@@ -328,7 +329,7 @@ def test_notifier_uses_s3_and_chatbot_while_the_token_is_a_placeholder() -> None
     assert len(sns.published) == 1
 
 
-def test_notifier_falls_back_to_chatbot_without_s3_if_the_upload_fails() -> None:
+def test_notifier_falls_back_to_s3_and_chatbot_if_the_upload_fails() -> None:
     # not_in_channel is what Slack returns when the bot was never invited.
     sns, s3, slack = FakeSns(), FakeS3(), FakeSlack(fail_with="not_in_channel")
 
@@ -336,13 +337,34 @@ def test_notifier_falls_back_to_chatbot_without_s3_if_the_upload_fails() -> None
         "arn:topic", sns_client=sns, s3_client=s3, slack_upload=slack_upload(slack)
     )(sync_report([error_entry(1, "Reason")]))
 
-    # The upload was tried, so the files are not written to S3, and the
-    # Chatbot summary links to the run report for the full list.
+    # Slack holds nothing, so the files go to S3 and the Chatbot summary links
+    # them, as it does while Slack is not set up.
     assert len(slack.requests) == 5
-    assert s3.objects == {}
+    assert sorted(s3.objects) == [
+        "manifests/axiell_uat/20261207T1000.failures.csv",
+        "manifests/axiell_uat/20261207T1000.failures.html",
+    ]
     description = sns.content()["description"]
-    assert "|See the run report>" in description
-    assert "Download them as CSV" not in description
+    assert "See all the failed records" in description
+    assert "Download them as CSV" in description
+
+
+def test_notifier_falls_back_to_s3_and_chatbot_if_the_token_cannot_be_read() -> None:
+    sns, s3, slack = FakeSns(), FakeS3(), FakeSlack()
+
+    def unreadable() -> str | None:
+        raise RuntimeError("SSM unavailable")
+
+    FailureNotifier(
+        "arn:topic",
+        sns_client=sns,
+        s3_client=s3,
+        slack_upload=SlackUpload("C0TEST", unreadable, http_client=slack.client()),
+    )(sync_report([error_entry(1, "Reason")]))
+
+    assert slack.requests == []
+    assert len(s3.objects) == 2
+    assert "Download them as CSV" in sns.content()["description"]
 
 
 class _FakeSsm:
