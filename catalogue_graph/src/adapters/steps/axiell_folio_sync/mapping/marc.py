@@ -10,7 +10,7 @@ table to populate a :class:`CanonicalRecord`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pymarc.record import Record
 
@@ -59,6 +59,9 @@ class CanonicalRecord:
     use_restriction: str | None = None
     # 876$p: the record's own barcode, not a location barcode. Feeds item.barcode.
     barcode: str | None = None
+    # 986: the hazards, one "code: summary" string each, in AxC's order. Feeds
+    # the hazard item notes; see extract_hazards.
+    hazards: list[str] = field(default_factory=list)
     deleted: bool = False
 
 
@@ -102,3 +105,19 @@ def extract(record: Record, spec: str) -> str | None:
         return None
     value: str = getattr(fields[0], "data", "") or ""
     return value.strip() or None
+
+
+def extract_hazards(record: Record, tag: str) -> list[str]:
+    """One "code: summary" string per hazard field, in record order.
+
+    The XSLT writes each AxC hazard to its own field, with the code in $b and
+    the summary in $a, and leaves either out when it is empty. A hazard with
+    only one of them gives that one alone; a field with neither is skipped.
+    """
+    hazards = []
+    for hazard_field in record.get_fields(tag):
+        parts = [(hazard_field.get(code) or "").strip() for code in ("b", "a")]
+        text = ": ".join(part for part in parts if part)
+        if text:
+            hazards.append(text)
+    return hazards

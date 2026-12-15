@@ -100,8 +100,10 @@ def _merge_admin_notes(existing: list, incoming: list) -> list:
     return kept + list(incoming)
 
 
-def _merge_item_notes(existing: list, incoming: list) -> list:
-    """Replace the notes of the types the payload carries, keeping every other note.
+def _merge_item_notes(
+    existing: list, incoming: list, owned: frozenset[str] = frozenset()
+) -> list:
+    """Replace the notes of the types the sync owns, keeping every other note.
 
     Without this the shallow payload-wins merge in :func:`_upsert_entity` would
     swap the item's whole ``notes`` list for the ones the mapping builds, dropping
@@ -110,8 +112,12 @@ def _merge_item_notes(existing: list, incoming: list) -> list:
     incoming type is the sync's own and is replaced, and no label is matched.
     Notes of other types, and untyped ones, are kept in their original order, the
     incoming notes appended last.
+
+    ``owned`` adds the types the sync owns but the payload may not carry, such
+    as the hazard note type on a record whose hazards were removed in AxC, so
+    their old notes are removed rather than kept.
     """
-    owned_types = {
+    owned_types = set(owned) | {
         note["itemNoteTypeId"]
         for note in incoming
         if isinstance(note, dict) and note.get("itemNoteTypeId")
@@ -341,6 +347,7 @@ def _upsert_entity(
     dry_run: bool,
     stray_notes: list[str] | None = None,
     owned_statistical_codes: frozenset[str] = frozenset(),
+    owned_item_note_types: frozenset[str] = frozenset(),
 ) -> tuple[str, str]:
     """
     Resolve an entity by id and create or update it.
@@ -354,7 +361,8 @@ def _upsert_entity(
     warning as a real one.
 
     ``owned_statistical_codes`` are the code ids the sync replaces on update;
-    see :func:`_merge_statistical_codes`.
+    see :func:`_merge_statistical_codes`. ``owned_item_note_types`` are the
+    item note type ids it replaces; see :func:`_merge_item_notes`.
 
     Returns (action, folio_id). On a dry run the id is the one a create would
     use.
@@ -386,7 +394,9 @@ def _upsert_entity(
                 )
             if "notes" in payload:
                 merged["notes"] = _merge_item_notes(
-                    existing.get("notes") or [], payload["notes"]
+                    existing.get("notes") or [],
+                    payload["notes"],
+                    owned_item_note_types,
                 )
             if "identifiers" in payload:
                 merged["identifiers"] = _merge_identifiers(

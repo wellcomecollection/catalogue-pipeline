@@ -32,6 +32,8 @@ from .config import (
     CURRENT_LOCATION_NOTE_TYPE_FIELD,
     DEFAULT_ITEM_STATUS,
     HARVEST_FLAG_SPEC,
+    HAZARD_NOTE_TYPE_FIELD,
+    HAZARD_TAG,
     HOLDINGS_SOURCE_FIELD,
     LOAN_TYPE_FIELD,
     LOCAL_IDENTIFIER_FIELD,
@@ -40,6 +42,7 @@ from .config import (
     NORMAL_LOCATION_FIELD,
     NORMAL_LOCATION_NOTE_TYPE_FIELD,
     RECORD_TYPE_ITEM,
+    SYNC_ITEM_NOTE_TYPES,
     SYNCED_INSTANCE_STATUS_FIELD,
     VERSION,
     FieldMap,
@@ -53,6 +56,7 @@ from .marc import (
     CanonicalRecord,
     MappingError,
     extract,
+    extract_hazards,
     parse_xml,
 )
 from .payloads import (
@@ -101,6 +105,7 @@ def _extract_record(root: Record, *, deleted: bool) -> CanonicalRecord:
     return CanonicalRecord(
         source_id=source_id,
         deleted=deleted,
+        hazards=extract_hazards(root, HAZARD_TAG),
         **values,
     )
 
@@ -261,6 +266,31 @@ def _location_notes(rec: CanonicalRecord, ref: RefCache) -> list[Note]:
     ]
 
 
+def _hazard_notes(rec: CanonicalRecord, ref: RefCache) -> list[Note]:
+    """One typed item note per AxC hazard, reading "code: summary".
+
+    Staff only: the notes are handling guidance for staff, not description for
+    readers. A record without hazards gets none, and the upsert still removes
+    any hazard note an earlier run wrote (see SYNC_ITEM_NOTE_TYPES).
+    """
+    if not rec.hazards:
+        return []
+    note_type_id = _resolve(HAZARD_NOTE_TYPE_FIELD, rec, ref)
+    return [
+        Note(note=hazard, itemNoteTypeId=note_type_id, staffOnly=True)
+        for hazard in rec.hazards
+    ]
+
+
+def _item_note_type_ids(ref: RefCache) -> list[str]:
+    """The tenant ids of the note types the sync owns, for the upsert.
+
+    A type the tenant does not have is left out: no note can carry it.
+    """
+    ids = {ref.resolve_item_note_type(name) for name in SYNC_ITEM_NOTE_TYPES}
+    return sorted(type_id for type_id in ids if type_id)
+
+
 def _access_statistical_code(rec: CanonicalRecord) -> str | None:
     """The access statistical code for the record's 506$f and 540$a, or None.
 
@@ -323,7 +353,7 @@ def build_item(rec: CanonicalRecord, ref: RefCache) -> Item:
         administrativeNotes=[
             f"{AXIELL_LOCATION_NOTE_PREFIX}: {rec.current_location or 'unknown'}"
         ],
-        notes=_location_notes(rec, ref),
+        notes=_location_notes(rec, ref) + _hazard_notes(rec, ref),
         statisticalCodeIds=_item_statistical_codes(rec, ref),
     )
 
@@ -353,6 +383,7 @@ def _assemble_payloads(
             access_statistical_code_ids=_statistical_code_ids(
                 ACCESS_STATISTICAL_CODES, ref_cache
             ),
+            item_note_type_ids=_item_note_type_ids(ref_cache),
         ),
     )
 

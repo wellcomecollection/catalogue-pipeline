@@ -165,6 +165,7 @@ Built by `build_item` in `builders.py`, against the `payloads.Item` contract.
 | `barcode` | The record's own barcode | MARC `876 $p` | Not a location barcode. When absent it is left out of the payload, so a barcode set in FOLIO is kept. FOLIO requires barcodes to be unique across the tenant, so a duplicate is refused and fails the record. |
 | `notes[]` | `Axiell Current Location` note: `<852 $b>` | MARC `852 $b`, or `unknown` when absent | A typed item note, `staffOnly: false`, so the FOLIO enrichment endpoint can read it. The note type is resolved via `resolve_item_note_type` and must exist in the tenant; an unknown type fails the record. Always written. On update the upsert replaces every existing note of this type and keeps notes of other types. |
 | `notes[]` | `Axiell Normal Location` note: `<984 $b>` | MARC `984 $b` | Same rules as the current location note. The raw AxC value, not the resolved FOLIO location. Never absent, because `984 $b` is required. |
+| `notes[]` | `Hazards note`: `<986 $b>: <986 $a>`, for example `HAZ-17: Poison` | MARC `986`, repeatable | One note per hazard, in AxC order, `staffOnly: true`. A hazard with only a code or only a summary gives that one alone. The note type must exist in the tenant when the record has a hazard. On update every existing note of this type is replaced, and removed when AxC has no hazards, since the upsert treats all three note types as the sync's (`SYNC_ITEM_NOTE_TYPES`) whether or not the payload carries them. |
 | `administrativeNotes[]` | `"Axiell Current Location: <852 $b>"` | MARC `852 $b`, or `unknown` when absent | Keeps the raw AxC current location as an administrative note as well as the typed note. The label is in the string because an administrative note carries no type, and is also what the upsert matches on to reclaim the note. Always written, so an update cannot leave a stale location behind. |
 | `statisticalCodeIds[]` | Access statistical code UUID | MARC `506 $f` and `540 $a` together, via `ACCESS_STATISTICAL_CODE` and `resolve_statistical_code` | See the access statistical code table below. A pair outside the table gets no access code. The code must exist in the tenant; an unknown code fails the record. On update any access code already on the item is replaced and every other code is kept. |
 
@@ -371,7 +372,7 @@ Used when the record has no value for a resolved field.
 | Holdings source | `MARC` |
 | Identifier type | `Local identifier` |
 | Administrative note label | `Axiell Current Location` |
-| Item note types | `Axiell Current Location`, `Axiell Normal Location`, constants that must exist in the tenant |
+| Item note types | `Axiell Current Location`, `Axiell Normal Location`, `Hazards note`, constants that must exist in the tenant |
 | Instance status | `Synched by Axiell`, a constant that must exist in the tenant |
 | Access statistical code | None: a pair outside the table gets no access code |
 | **Location** | **None, the record fails instead** |
@@ -396,6 +397,7 @@ Taken from `config.FIELDS`.
 | `access_category` | `506$f` | item status, access statistical code |
 | `use_restriction` | `540$a` | item permanent loan type, access statistical code |
 | `barcode` | `876$p` | item barcode |
+| `hazards` | `986` ($b code, $a summary, repeatable) | Hazards item notes; read by `extract_hazards`, not listed in `config.FIELDS` |
 | record selection | `351$c` | must be `ITEM` |
 | harvest flag | `980$a` | must be present and non-empty |
 

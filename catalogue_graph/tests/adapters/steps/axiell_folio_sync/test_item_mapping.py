@@ -8,6 +8,7 @@ from adapters.steps.axiell_folio_sync.mapping import (
     AXIELL_CURRENT_LOCATION_NOTE_TYPE,
     AXIELL_LOCATION_NOTE_PREFIX,
     AXIELL_NORMAL_LOCATION_NOTE_TYPE,
+    HAZARD_NOTE_TYPE,
     MATERIAL_TYPE,
     USE_RESTRICTION_LOAN_TYPE,
     Item,
@@ -707,3 +708,95 @@ def test_no_barcode_is_left_out_of_the_payload(subfields: str) -> None:
 
 def test_a_record_without_876_has_no_barcode() -> None:
     assert _build_item().barcode is None
+
+
+# -- hazards --
+
+
+def _with_986(*fields: str) -> str:
+    """The minimal record with one 986 per argument, each holding its subfields."""
+    datafields = "".join(
+        f"<datafield tag='986'>{field}</datafield>" for field in fields
+    )
+    return _item_record().replace("</record>", f"{datafields}</record>")
+
+
+def _hazard_notes(record: str) -> list[dict[str, object]]:
+    mapped = select_and_build(record, NoteTypeRefCache())  # type: ignore[arg-type]
+    assert mapped is not None
+    notes = mapped.item.model_dump(exclude_none=True)["notes"]
+    hazard_type = f"uuid-of:{HAZARD_NOTE_TYPE}"
+    return [note for note in notes if note["itemNoteTypeId"] == hazard_type]
+
+
+def test_each_hazard_becomes_a_staff_only_note_reading_code_then_summary() -> None:
+    notes = _hazard_notes(
+        _with_986(
+            "<subfield code='a'>Poison</subfield><subfield code='b'>HAZ-17</subfield>",
+            "<subfield code='a'>Lead/lead compounds</subfield>"
+            "<subfield code='b'>HAZ-4</subfield><subfield code='c'>x</subfield>",
+        )
+    )
+
+    assert notes == [
+        {
+            "note": "HAZ-17: Poison",
+            "itemNoteTypeId": f"uuid-of:{HAZARD_NOTE_TYPE}",
+            "staffOnly": True,
+        },
+        {
+            "note": "HAZ-4: Lead/lead compounds",
+            "itemNoteTypeId": f"uuid-of:{HAZARD_NOTE_TYPE}",
+            "staffOnly": True,
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("subfields", "expected"),
+    [
+        ("<subfield code='b'>HAZ-17</subfield>", ["HAZ-17"]),
+        ("<subfield code='a'>Poison</subfield>", ["Poison"]),
+        ("<subfield code='a'> </subfield><subfield code='b'> </subfield>", []),
+        ("<subfield code='c'>x</subfield>", []),
+    ],
+)
+def test_a_hazard_missing_its_code_or_summary(
+    subfields: str, expected: list[str]
+) -> None:
+    notes = _hazard_notes(_with_986(subfields))
+
+    assert [note["note"] for note in notes] == expected
+
+
+def test_a_record_without_986_has_no_hazard_notes() -> None:
+    assert _hazard_notes(_item_record()) == []
+
+
+def test_the_hazard_note_type_is_owned_even_without_hazards() -> None:
+    """So the upsert removes hazard notes an earlier run wrote."""
+    mapped = select_and_build(_item_record(), NoteTypeRefCache())  # type: ignore[arg-type]
+    assert mapped is not None
+
+    assert f"uuid-of:{HAZARD_NOTE_TYPE}" in mapped.meta.item_note_type_ids
+
+
+class NoHazardTypeRefCache(NoteTypeRefCache):
+    def resolve_item_note_type(self, name: str | None) -> str | None:
+        return (
+            None if name == HAZARD_NOTE_TYPE else super().resolve_item_note_type(name)
+        )
+
+
+def test_a_hazard_fails_the_record_when_the_tenant_lacks_the_note_type() -> None:
+    record = _with_986("<subfield code='b'>HAZ-17</subfield>")
+
+    with pytest.raises(MappingError, match="Unresolved hazard note type"):
+        select_and_build(record, NoHazardTypeRefCache())  # type: ignore[arg-type]
+
+
+def test_a_record_without_hazards_maps_when_the_tenant_lacks_the_note_type() -> None:
+    mapped = select_and_build(_item_record(), NoHazardTypeRefCache())  # type: ignore[arg-type]
+    assert mapped is not None
+
+    assert f"uuid-of:{HAZARD_NOTE_TYPE}" not in mapped.meta.item_note_type_ids

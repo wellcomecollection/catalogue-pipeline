@@ -83,8 +83,9 @@ class Item(BaseModel):
     permanentLocation: IdRef
     # From 876$p. None is dropped from the payload, keeping any barcode in FOLIO.
     barcode: str | None = None
-    # Typed notes: the Axiell Current Location and Axiell Normal Location notes.
-    # The upsert replaces notes of those types and keeps every other note.
+    # Typed notes: the Axiell Current Location and Axiell Normal Location notes,
+    # and one Hazards note per AxC hazard. The upsert replaces notes of the
+    # types the sync owns and keeps every other note.
     notes: list[Note] | None = None
     # Plain untyped strings; no tenant note type needed.
     administrativeNotes: list[str] | None = None
@@ -109,6 +110,11 @@ class PayloadMeta(BaseModel):
     # config.ACCESS_STATISTICAL_CODES). The upsert replaces any of these already
     # on the item with the one the payload carries, and keeps every other code.
     access_statistical_code_ids: list[str] = Field(default_factory=list)
+    # The tenant ids of the item note types the sync owns (see
+    # config.SYNC_ITEM_NOTE_TYPES). The upsert removes every note of these types
+    # already on the item before adding the payload's, so a type the payload no
+    # longer carries, such as a hazard removed in AxC, is cleared too.
+    item_note_type_ids: list[str] = Field(default_factory=list)
 
 
 class MappedPayloads(BaseModel):

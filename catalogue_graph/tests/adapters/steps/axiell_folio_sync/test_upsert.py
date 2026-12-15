@@ -227,7 +227,9 @@ CATALOGUER_TYPE = "general-note-type-uuid"
 
 
 def _item_notes_put(
-    existing_notes: list[dict[str, Any]] | None, incoming: list[Note] | None
+    existing_notes: list[dict[str, Any]] | None,
+    incoming: list[Note] | None,
+    owned_note_types: list[str] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Run one item update and return the item notes that were PUT, or None
     when the PUT body carried no notes key."""
@@ -259,7 +261,12 @@ def _item_notes_put(
             return {}
 
     mapped = MAPPED.model_copy(
-        update={"item": MAPPED.item.model_copy(update={"notes": incoming})}
+        update={
+            "item": MAPPED.item.model_copy(update={"notes": incoming}),
+            "meta": MAPPED.meta.model_copy(
+                update={"item_note_type_ids": owned_note_types or []}
+            ),
+        }
     )
     result = upsert_from_payloads(mapped, FakeInventory(), dry_run=False)
     assert result.errors == []
@@ -301,6 +308,43 @@ def test_location_notes_are_added_to_an_item_that_has_none() -> None:
     assert notes == [
         {"note": "NEW/CURRENT", "itemNoteTypeId": CURRENT_TYPE, "staffOnly": False},
         {"note": "NEW/NORMAL", "itemNoteTypeId": NORMAL_TYPE, "staffOnly": False},
+    ]
+
+
+HAZARD_TYPE = "hazard-note-type-uuid"
+
+
+def test_a_hazard_removed_in_axc_is_removed_from_folio() -> None:
+    """The payload carries no hazard note once AxC has none, so the hazard type
+    reaches the merge only through the owned types in meta."""
+    notes = _item_notes_put(
+        [
+            {"note": "Fragile", "itemNoteTypeId": CATALOGUER_TYPE},
+            {"note": "HAZ-17: Poison", "itemNoteTypeId": HAZARD_TYPE},
+        ],
+        INCOMING_LOCATION_NOTES,
+        [CURRENT_TYPE, NORMAL_TYPE, HAZARD_TYPE],
+    )
+
+    assert notes == [
+        {"note": "Fragile", "itemNoteTypeId": CATALOGUER_TYPE},
+        {"note": "NEW/CURRENT", "itemNoteTypeId": CURRENT_TYPE, "staffOnly": False},
+        {"note": "NEW/NORMAL", "itemNoteTypeId": NORMAL_TYPE, "staffOnly": False},
+    ]
+
+
+def test_hazard_notes_are_replaced_on_update() -> None:
+    notes = _item_notes_put(
+        [
+            {"note": "HAZ-17: Poison", "itemNoteTypeId": HAZARD_TYPE},
+            {"note": "HAZ-3: Mould", "itemNoteTypeId": HAZARD_TYPE},
+        ],
+        [Note(note="HAZ-17: Poison", itemNoteTypeId=HAZARD_TYPE, staffOnly=True)],
+        [HAZARD_TYPE],
+    )
+
+    assert notes == [
+        {"note": "HAZ-17: Poison", "itemNoteTypeId": HAZARD_TYPE, "staffOnly": True},
     ]
 
 
