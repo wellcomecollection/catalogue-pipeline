@@ -1,11 +1,16 @@
 """Slack summary of FOLIO sync failures for Collection Information.
 
-Failures are grouped by reason and capped in the summary, with links to the
-full CSV and HTML report in S3. Posted via AWS Chatbot SNS.
+Failures are grouped by reason and capped in the summary. With a Slack app's
+bot token, the full list is uploaded to the channel as a CSV and an HTML page,
+with the summary as their comment, so it opens without an AWS sign-in and
+nothing is written to S3. Otherwise, including when an upload fails, the two
+files are written to S3 and the summary is posted via Chatbot with links to them.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
@@ -16,6 +21,7 @@ from adapters.steps.axiell_folio_sync.failure_report import (
     environment_labels,
     failure_csv_key,
     failure_report_key,
+    failure_title,
     group_failures,
     next_steps,
     render_failure_csv,
@@ -24,6 +30,7 @@ from adapters.steps.axiell_folio_sync.failure_report import (
 from adapters.steps.axiell_folio_sync.models import SyncErrorEntry
 from adapters.steps.axiell_folio_sync.report import AxiellFolioSyncReport
 from clients.chatbot_notifier import ChatbotMessage, ChatbotNotifier
+from clients.slack_file_uploader import SlackFile, SlackFileUploader
 
 logger = structlog.get_logger(__name__)
 
@@ -31,14 +38,21 @@ MAX_REASONS = 10
 MAX_RECORDS_PER_REASON = 10
 # ChatbotMessage allows 8,000 characters; leave room for the closing lines.
 _MAX_TEXT = 7_000
+# Slack advises keeping a message under 4,000 characters, and the upload's
+# comment is posted as a message.
+MAX_SLACK_TEXT = 3_500
+
+
+_RECORD_COLUMNS = "Object number (Record id)"
 
 
 def _record_label(entry: SyncErrorEntry) -> str:
-    """How a record is named in the summary: its object number where it has one."""
-    record_id = entry.record_id or entry.source_id
-    if entry.object_number:
-        return f"{entry.object_number} ({record_id})"
-    return record_id
+    """A record's object number with its record id in brackets, as _RECORD_COLUMNS.
+
+    Staff find a record in Collections by its object number, so it is shown
+    first, and as "none" when the record has none rather than left out.
+    """
+    return f"{entry.object_number or 'none'} ({entry.record_id or entry.source_id})"
 
 
 def _plural(count: int, word: str) -> str:
@@ -62,13 +76,27 @@ def _report_link(report: AxiellFolioSyncReport) -> str | None:
 
 
 def _title(report: AxiellFolioSyncReport) -> str:
-    return f"Axiell to FOLIO sync: {len(report.errors)} failure(s)"
+    return failure_title(report)
+
+
+def _omitted_notice(hidden: list[tuple[str, list[SyncErrorEntry]]]) -> list[str]:
+    """The line naming the reasons left out of the summary, if any were."""
+    if not hidden:
+        return []
+    return [
+        f"And {_plural(len(hidden), 'more reason')}, covering "
+        f"{_plural(sum(len(entries) for _, entries in hidden), 'record')}."
+    ]
 
 
 def _summary_lines(
-    report: AxiellFolioSyncReport, slack_group_id: str | None
+    report: AxiellFolioSyncReport, slack_group_id: str | None, max_text: int
 ) -> list[str]:
     """The body of the summary, up to where the full list is pointed to.
+
+    The lines, joined by newlines, are at most ``max_text`` characters: whole
+    reason groups are added while the summary still fits with its code fences
+    and the notice of the reasons left out.
 
     With a Slack user group id, it opens by mentioning that group, so the
     people who fix the records are notified wherever it is posted.
@@ -95,29 +123,26 @@ def _summary_lines(
         f"{'is' if len(report.errors) == 1 else 'are'} listed below:",
     ]
 
+    def with_records(records: list[str], shown: int) -> list[str]:
+        """The summary with these reason groups shown and the rest noted."""
+        block = ["```", _RECORD_COLUMNS, "", *records, "```"] if records else []
+        return lines + block + _omitted_notice(ordered[shown:])
+
     records: list[str] = []
     shown = 0
     for reason, entries in ordered[:MAX_REASONS]:
-        block = [f"{reason} ({_plural(len(entries), 'record')})"]
-        block += [
+        group = [f"{reason} ({_plural(len(entries), 'record')})"]
+        group += [
             f"- {_record_label(entry)}" for entry in entries[:MAX_RECORDS_PER_REASON]
         ]
         if len(entries) > MAX_RECORDS_PER_REASON:
-            block.append(f"- and {len(entries) - MAX_RECORDS_PER_REASON} more")
-        if len("\n".join(lines + records + block)) > _MAX_TEXT:
+            group.append(f"- and {len(entries) - MAX_RECORDS_PER_REASON} more")
+        candidate = records + ([""] if records else []) + group
+        if len("\n".join(with_records(candidate, shown + 1))) > max_text:
             break
-        records += ([""] if records else []) + block
+        records = candidate
         shown += 1
-    if records:
-        lines += ["```", *records, "```"]
-
-    if shown < len(ordered):
-        hidden = ordered[shown:]
-        lines.append(
-            f"And {_plural(len(hidden), 'more reason')}, covering "
-            f"{_plural(sum(len(entries) for _, entries in hidden), 'record')}."
-        )
-    return lines
+    return with_records(records, shown)
 
 
 def build_failure_message(
@@ -134,7 +159,7 @@ def build_failure_message(
     if not report.errors:
         return None
 
-    lines = _summary_lines(report, slack_group_id)
+    lines = _summary_lines(report, slack_group_id, _MAX_TEXT)
     axc, _ = environment_labels(report)
     link = _report_link(report)
     html_link, csv_link = (
@@ -176,13 +201,79 @@ def build_failure_message(
     )
 
 
+def build_slack_comment(
+    report: AxiellFolioSyncReport, slack_group_id: str | None = None
+) -> str | None:
+    """The summary posted with the uploaded CSV, or None if nothing failed.
+
+    Slack has no separate title or next steps for a file's comment, so both go
+    in the text. The next steps are chosen by reason, as in the Chatbot summary.
+    """
+    if not report.errors:
+        return None
+    heading = [f"*{_title(report)}*", ""]
+    closing = [
+        "",
+        f"The attached CSV and HTML page list all "
+        f"{_plural(len(report.errors), 'failed record')}.",
+        *next_steps(report.errors),
+    ]
+    # The summary gets what is left of the cap once the heading, the closing
+    # lines and the two newlines joining them to it are counted.
+    budget = MAX_SLACK_TEXT - len("\n".join(heading)) - len("\n".join(closing)) - 2
+    summary = _summary_lines(report, slack_group_id, budget)
+    return "\n".join(heading + summary + closing)
+
+
+def _slack_files(report: AxiellFolioSyncReport) -> list[SlackFile]:
+    """The CSV and the HTML page of a run's failures, named for the run."""
+    name = f"axiell-folio-sync-{report.source}-{report.job_id}-failures"
+    title = _title(report)
+    return [
+        SlackFile(f"{name}.csv", render_failure_csv(report), f"{title} (CSV)"),
+        SlackFile(
+            f"{name}.html",
+            render_failure_report(report).encode("utf-8"),
+            f"{title} (HTML)",
+        ),
+    ]
+
+
+SLACK_TOKEN_PREFIX = "xoxb-"
+
+
+def load_slack_token(parameter_name: str, ssm_client: Any | None = None) -> str | None:
+    """The bot token from SSM, or None while it still holds its placeholder."""
+    ssm = ssm_client or boto3.client("ssm")
+    response = ssm.get_parameter(Name=parameter_name, WithDecryption=True)
+    token = str(response["Parameter"]["Value"]).strip()
+    return token if token.startswith(SLACK_TOKEN_PREFIX) else None
+
+
+@dataclass
+class SlackUpload:
+    """Where and how to upload the CSV of failures.
+
+    The token is loaded only when a run has failures to post, so clean runs
+    make no SSM call.
+    """
+
+    channel_id: str
+    load_token: Callable[[], str | None]
+    http_client: Any | None = None
+
+
 class FailureNotifier:
     """Posts a run's failure summary, and never raises.
 
-    Before posting, it writes the HTML page and the CSV of every failed record
-    beside the run report, and the summary links to them. One that cannot be
-    written is left out; if neither is written, the summary links to the run
-    report instead.
+    With a Slack upload configured and its token set, it uploads the CSV and
+    the HTML page of every failed record to the channel, with the summary as
+    their comment, and writes nothing to S3.
+
+    Otherwise (no Slack upload, its token still the placeholder, or a failed
+    upload) it writes the two files beside the run report in S3 and posts the
+    summary through Chatbot, linking to them; one that could not be written is
+    left out, and if neither was, the summary links to the run report instead.
 
     Dry runs and runs with no failures write and post nothing. Dry runs make no
     writes to report, and production runs are kept dry until production writes
@@ -197,11 +288,37 @@ class FailureNotifier:
         sns_client: Any | None = None,
         slack_group_id: str | None = None,
         s3_client: Any | None = None,
+        slack_upload: SlackUpload | None = None,
     ) -> None:
         self.topic_arn = topic_arn
         self.sns_client = sns_client
         self.slack_group_id = slack_group_id
         self.s3_client = s3_client
+        self.slack_upload = slack_upload
+
+    def _upload_to_slack(self, report: AxiellFolioSyncReport) -> bool:
+        """Upload the CSV and the page with the summary, returning whether posted."""
+        if self.slack_upload is None:
+            return False
+        try:
+            token = self.slack_upload.load_token()
+            if token is None:
+                logger.info("failure_summary_slack_token_not_set", job_id=report.job_id)
+                return False
+            SlackFileUploader(token, self.slack_upload.http_client).upload(
+                self.slack_upload.channel_id,
+                _slack_files(report),
+                comment=build_slack_comment(report, self.slack_group_id),
+            )
+        except Exception:
+            logger.exception("failure_summary_not_uploaded", job_id=report.job_id)
+            return False
+        logger.info(
+            "failure_summary_uploaded",
+            job_id=report.job_id,
+            failures=len(report.errors),
+        )
+        return True
 
     def _write(
         self, report: AxiellFolioSyncReport, key: str, body: bytes, content_type: str
@@ -225,6 +342,11 @@ class FailureNotifier:
         if report.dry_run or not report.errors:
             return
         try:
+            if self._upload_to_slack(report):
+                return
+            # Slack holds nothing, whether no upload is set up or it failed (bot
+            # not invited, token revoked, rate limited, SSM unreadable), so the
+            # files go to S3 for the Chatbot summary to link to.
             html_report_key = self._write(
                 report,
                 failure_report_key(report),

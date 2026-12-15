@@ -134,6 +134,24 @@ variable "failure_notification_slack_group_id" {
   default     = null
 }
 
+variable "failure_slack_token_parameter_name" {
+  description = "SSM SecureString holding the Slack app's bot token (xoxb-...)."
+  type        = string
+  default     = null
+}
+
+variable "failure_slack_token_parameter_arn" {
+  description = "ARN of failure_slack_token_parameter_name, which the Lambda is allowed to read."
+  type        = string
+  default     = null
+}
+
+variable "failure_slack_channel_id" {
+  description = "Slack channel id the failed-records CSV and HTML page are uploaded to. The bot must be invited to it."
+  type        = string
+  default     = null
+}
+
 variable "max_sync_retries" {
   description = "Maximum number of retry attempts for Lambda invocation in the Step Function"
   type        = number

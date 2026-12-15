@@ -119,11 +119,17 @@ def _records_word(count: int) -> str:
     return f"{count} record{'' if count == 1 else 's'}"
 
 
+def failure_title(report: AxiellFolioSyncReport) -> str:
+    """The heading of the summary, the uploaded files and the page."""
+    count = len(report.errors)
+    return f"{count} failure{'' if count == 1 else 's'} in the Axiell to FOLIO sync"
+
+
 def render_failure_report(report: AxiellFolioSyncReport) -> str:
     """The page, as a complete HTML document."""
     axc, folio = environment_labels(report)
     ordered = group_failures(report.errors)
-    title = f"Axiell to FOLIO sync: {len(report.errors)} failure(s)"
+    title = failure_title(report)
 
     parts = [
         "<!doctype html>",
@@ -172,10 +178,12 @@ def render_failure_report(report: AxiellFolioSyncReport) -> str:
     return "\n".join(parts)
 
 
+# Staff find a record in Collections by its object number, so the record's
+# identifiers come first.
 _CSV_COLUMNS = [
-    "Reason",
     "Object number",
-    "Record",
+    "Record id",
+    "Reason",
     "Stage",
     "Changeset",
     "Detail",
@@ -207,9 +215,9 @@ def render_failure_csv(report: AxiellFolioSyncReport) -> bytes:
     for reason, entries in group_failures(report.errors):
         for entry in entries:
             row = [
-                reason,
                 entry.object_number or "",
                 entry.record_id or entry.source_id,
+                reason,
                 entry.stage,
                 entry.changeset_id,
                 _detail(entry),

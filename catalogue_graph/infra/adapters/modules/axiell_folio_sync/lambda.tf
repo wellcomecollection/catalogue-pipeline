@@ -53,6 +53,10 @@ module "sync_lambda" {
       var.failure_notifications_enabled ? {
         FAILURE_NOTIFICATION_TOPIC_ARN = var.failure_notification_topic_arn
       } : {},
+      local.failure_slack_upload_enabled ? {
+        FAILURE_SLACK_TOKEN_PARAM = var.failure_slack_token_parameter_name
+        FAILURE_SLACK_CHANNEL_ID  = var.failure_slack_channel_id
+      } : {},
       var.failure_notification_slack_group_id != null ? {
         FAILURE_NOTIFICATION_SLACK_GROUP_ID = var.failure_notification_slack_group_id
       } : {},
