@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import argparse
 import json
-from typing import Any, Protocol, cast
+from itertools import batched
+from typing import Any, Protocol
 
 import structlog
 from pydantic import BaseModel, Field
@@ -35,6 +36,8 @@ from utils.logger import ExecutionContext, get_trace_id, setup_logging
 from utils.steps import ecs_handler
 
 logger = structlog.get_logger(__name__)
+
+ENRICHMENT_CHUNK_SIZE = 10_000
 
 
 class EnrichmentEvent(BaseModel):
@@ -58,11 +61,8 @@ def collect_instance_ids(
     bib_store: AdapterStore, changeset_ids: list[str]
 ) -> list[str]:
     """Return the de-duplicated instance ids that changed across the bib changesets."""
-    # get_records_by_changesets bounds the content read by the changesets' minimum
-    # last_modified, so file stats can prune (the plain changeset scan cannot).
-    table = bib_store.get_records_by_changesets(changeset_ids)
-    instance_ids = cast("list[str]", table.column("id").to_pylist())
-    return list(dict.fromkeys(instance_ids))
+    # Only ids are read: a load can put hundreds of thousands of MARC records here.
+    return list(dict.fromkeys(bib_store.get_ids_by_changesets(changeset_ids)))
 
 
 class RejectionReporter(Protocol):
@@ -95,13 +95,19 @@ def run_enrichment(
         count=len(instance_ids),
     )
 
-    try:
-        update, rejected = enricher.enrich(instance_ids)
-    except SystemicRejectionError as e:
-        report(len(instance_ids), e.rejected, True)
-        raise
+    # Chunked so one task's memory and Iceberg filters stay bounded on big loads.
+    items_changeset_ids: list[str] = []
+    rejected: list[RejectedInventoryRecord] = []
+    for chunk in batched(instance_ids, ENRICHMENT_CHUNK_SIZE):
+        try:
+            update, chunk_rejected = enricher.enrich(list(chunk))
+        except SystemicRejectionError as e:
+            report(len(instance_ids), rejected + e.rejected, True)
+            raise
+        rejected += chunk_rejected
+        if update:
+            items_changeset_ids.append(update.changeset_id)
     report(len(instance_ids), rejected, False)
-    items_changeset_ids = [update.changeset_id] if update else []
 
     return EnrichmentResponse(
         job_id=event.job_id,

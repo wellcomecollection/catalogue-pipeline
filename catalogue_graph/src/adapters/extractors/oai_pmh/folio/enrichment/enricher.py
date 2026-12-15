@@ -12,7 +12,7 @@ show. See wellcomecollection/platform#6815.
 
 A requested instance that comes back with no record (its last holdings deleted or
 suppressed, say) has its live inventory row soft-deleted, so the work drops the
-old items.
+old items. Too many at once fails the step instead, as a bad response is likelier.
 
 Identifier keying: the bib store row ``id`` is the full OAI identifier
 (``oai:<host>:<set>/<instance-uuid>``), but ``items-and-holdings`` is queried by the
@@ -67,6 +67,24 @@ class SystemicRejectionError(ValueError):
         super().__init__(
             f"Rejected {len(rejected)} of {total} FOLIO inventory records, "
             "which looks like a systemic problem rather than a few bad records"
+        )
+
+
+# Deleting more than this many instances' inventory, or this share of a fetch, looks
+# like a short or empty response rather than holdings being removed in FOLIO.
+DELETED_FLOOR = 100
+DELETED_SHARE = 0.05
+
+
+class SystemicDeletionError(ValueError):
+    """Too many requested instances came back with no record in one fetch."""
+
+    def __init__(self, deleted: int, requested: int) -> None:
+        self.deleted = deleted
+        self.requested = requested
+        super().__init__(
+            f"{deleted} of {requested} requested FOLIO instances came back with no "
+            "inventory, which looks like a bad response rather than real deletions"
         )
 
 
@@ -191,6 +209,9 @@ class FolioInventoryEnricher:
         )
         deletions = self._deletions_for_missing(store_ids, rows, rejected)
         if deletions is not None:
+            requested = len(set(store_ids))
+            if deletions.num_rows > max(DELETED_FLOOR, DELETED_SHARE * requested):
+                raise SystemicDeletionError(deletions.num_rows, requested)
             rows = deletions if rows is None else pa.concat_tables([rows, deletions])
         if rows is None:
             logger.info(
@@ -225,8 +246,17 @@ class FolioInventoryEnricher:
         Only ids with a live row are deleted, so an absent instance isn't rewritten
         on every run. Rejected ids keep their row until a valid record arrives.
         """
-        returned = set(rows.column("id").to_pylist()) if rows is not None else set()
+        requested_uuids = {instance_uuid_from_store_id(i) for i in store_ids}
         rejected_uuids = {r.instance_id for r in rejected}
+        if not rejected_uuids <= requested_uuids:
+            # A rejection we can't tie to a request could be any missing id.
+            logger.warning(
+                "Skipping inventory deletions: a rejection matches no requested id",
+                rejected=len(rejected),
+            )
+            return None
+
+        returned = set(rows.column("id").to_pylist()) if rows is not None else set()
         missing = [
             store_id
             for store_id in dict.fromkeys(store_ids)

@@ -5,9 +5,11 @@ import httpx
 import pytest
 from pyiceberg.table import Table as IcebergTable
 
+from adapters.extractors.oai_pmh.folio.enrichment import enricher as enricher_module
 from adapters.extractors.oai_pmh.folio.enrichment.enricher import (
     REJECTED_FLOOR,
     FolioInventoryEnricher,
+    SystemicDeletionError,
     SystemicRejectionError,
     fetch_inventory_rows,
 )
@@ -131,6 +133,64 @@ def test_enrich_soft_deletes_an_instance_that_comes_back_empty(
 
     # Already deleted, so a repeat run writes nothing.
     assert enricher.enrich(["inst-1"]) == (None, [])
+
+
+def test_enrich_restores_an_instance_that_comes_back_unchanged(
+    temporary_table: IcebergTable,
+) -> None:
+    client = FakeInventoryClient({"inst-1": fixture_record("inst-1")})
+    store = _store(temporary_table)
+    enricher = FolioInventoryEnricher(client, store)  # type: ignore[arg-type]
+    enricher.enrich(["inst-1"])
+
+    record = client.responses.pop("inst-1")
+    enricher.enrich(["inst-1"])
+    assert store.get_active_namespace_records().num_rows == 0
+
+    # The same record comes back, so only `deleted` differs from the stored row.
+    client.responses["inst-1"] = record
+    update, _ = enricher.enrich(["inst-1"])
+
+    assert update is not None
+    assert update.updated_record_ids == ["inst-1"]
+    assert store.get_active_namespace_records().column("id").to_pylist() == ["inst-1"]
+
+
+def test_enrich_fails_when_deletions_look_systemic(
+    temporary_table: IcebergTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(enricher_module, "DELETED_FLOOR", 2)
+    ids = [f"inst-{n}" for n in range(4)]
+    client = FakeInventoryClient({i: fixture_record(i) for i in ids})
+    store = _store(temporary_table)
+    enricher = FolioInventoryEnricher(client, store)  # type: ignore[arg-type]
+    enricher.enrich(ids)
+
+    # A short response: three of four instances missing.
+    client.responses = {"inst-0": fixture_record("inst-0")}
+    with pytest.raises(SystemicDeletionError) as raised:
+        enricher.enrich(ids)
+
+    assert (raised.value.deleted, raised.value.requested) == (3, 4)
+    assert store.get_active_namespace_records().num_rows == 4
+
+
+def test_enrich_skips_deletions_when_a_rejection_has_no_instance_id(
+    temporary_table: IcebergTable,
+) -> None:
+    client = FakeInventoryClient({"inst-1": fixture_record("inst-1")})
+    store = _store(temporary_table)
+    enricher = FolioInventoryEnricher(client, store)  # type: ignore[arg-type]
+    enricher.enrich(["inst-1"])
+
+    broken = fixture_record("inst-1")
+    del broken["instanceId"]
+    client.responses["inst-1"] = broken
+    update, rejected = enricher.enrich(["inst-1"])
+
+    assert update is None
+    assert [r.instance_id for r in rejected] == [None]
+    assert store.get_active_namespace_records().column("id").to_pylist() == ["inst-1"]
 
 
 def test_enrich_writes_nothing_for_an_empty_instance_never_stored(

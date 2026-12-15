@@ -17,6 +17,7 @@ from adapters.extractors.oai_pmh.folio.enrichment.models import (
     parse_inventory_records,
 )
 from adapters.extractors.oai_pmh.folio.enrichment.reporting import FolioEnrichmentReport
+from adapters.steps.oai_pmh import folio_enrich
 from adapters.steps.oai_pmh.folio_enrich import (
     EnrichmentEvent,
     collect_instance_ids,
@@ -263,3 +264,26 @@ def test_a_newer_datestamp_with_unchanged_marc_is_re_enriched(
     rows = inventory_store.get_records_by_changesets(response.items_changeset_ids)
     stored = FolioEnrichedInstance.from_store_content(rows.to_pylist()[0]["content"])
     assert [i.id for i in stored.items] == fixture_item_ids()
+
+
+def test_run_enrichment_enriches_in_chunks(
+    temporary_table: IcebergTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(folio_enrich, "ENRICHMENT_CHUNK_SIZE", 2)
+    ids = ["inst-1", "inst-2", "inst-3"]
+    bib_store = AdapterStore(temporary_table, BIB_NAMESPACE)
+    changeset_id = _seed_bib_changeset(bib_store, ids)
+    inventory_store = _local_store(INVENTORY_NAMESPACE)
+    client = FakeInventoryClient({i: fixture_record(i) for i in ids})
+    enricher = FolioInventoryEnricher(client, inventory_store)  # type: ignore[arg-type]
+
+    response = run_enrichment(
+        EnrichmentEvent(job_id="job-1", changeset_ids=[changeset_id]),
+        bib_store,
+        enricher,
+    )
+
+    assert response.requested_count == 3
+    assert len(response.items_changeset_ids) == 2
+    stored = inventory_store.get_records_by_changesets(response.items_changeset_ids)
+    assert sorted(str(i) for i in stored.column("id").to_pylist()) == ids

@@ -43,6 +43,28 @@ class AdapterStore(PipelineStore):
             return ["content", "last_modified"]
         return ["content"]
 
+    def _find_updates(self, existing_data: pa.Table, new_data: pa.Table) -> pa.Table:
+        # A tombstone keeps its content, so a live record returning unchanged
+        # differs only in `deleted` and must still be written.
+        updates = super()._find_updates(existing_data, new_data)
+        deleted = pc.field("deleted")
+        deleted_ids = (
+            existing_data.filter(deleted == True)  # noqa: E712
+            .column("id")
+            .combine_chunks()
+        )
+        live_new = new_data.filter((deleted == False) | deleted.is_null())  # noqa: E712
+        revived_ids = live_new.filter(pc.field("id").isin(deleted_ids)).column("id")
+        if len(revived_ids) == 0:
+            return updates
+        update_ids = pa.concat_arrays(
+            [
+                updates.column("id").combine_chunks(),
+                revived_ids.combine_chunks(),
+            ]
+        )
+        return new_data.filter(pc.field("id").isin(update_ids))
+
     def _transform_incremental_updates(
         self, updates: pa.Table, existing_data: pa.Table
     ) -> pa.Table:
