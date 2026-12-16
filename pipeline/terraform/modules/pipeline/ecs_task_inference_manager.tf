@@ -194,6 +194,32 @@ resource "aws_iam_role_policy" "inference_manager_secret_read" {
   policy = data.aws_iam_policy_document.inference_manager_pipeline_storage_secret_read.json
 }
 
+# The ARN of the role in the Machine Learning account that may call the image embedding
+# endpoints. The parameter is created by hand, to keep that account's id out of this repo.
+data "aws_ssm_parameter" "image_embedder_invoke_role_arn" {
+  name = "/catalogue_pipeline/image_embedder/invoke_role_arn"
+}
+
+# The task reads the ARN and calls the endpoint as that role.
+data "aws_iam_policy_document" "inference_manager_image_embedder_invoke" {
+  statement {
+    effect    = "Allow"
+    actions   = ["ssm:GetParameter"]
+    resources = [data.aws_ssm_parameter.image_embedder_invoke_role_arn.arn]
+  }
+
+  statement {
+    effect    = "Allow"
+    actions   = ["sts:AssumeRole"]
+    resources = [data.aws_ssm_parameter.image_embedder_invoke_role_arn.value]
+  }
+}
+
+resource "aws_iam_role_policy" "inference_manager_image_embedder_invoke" {
+  role   = module.inference_manager_ecs_task.task_role_name
+  policy = data.aws_iam_policy_document.inference_manager_image_embedder_invoke.json
+}
+
 # Each task reads its partition (image ids written by find_work) from S3.
 data "aws_iam_policy_document" "inference_manager_s3_read" {
   statement {

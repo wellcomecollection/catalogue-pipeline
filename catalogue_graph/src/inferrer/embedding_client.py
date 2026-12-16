@@ -1,0 +1,178 @@
+"""Client for the image embedding endpoint in the Machine Learning account."""
+
+from __future__ import annotations
+
+import base64
+import json
+from dataclasses import dataclass
+from typing import Any
+
+import backoff
+import numpy as np
+import structlog
+from botocore.exceptions import ClientError
+
+from utils.aws import assumed_role_session, get_ssm_parameter
+
+logger = structlog.get_logger(__name__)
+
+# The endpoint rejects a request with more images than this.
+MAX_IMAGES_PER_REQUEST = 32
+# How far a vector's length may be from 1 before it is treated as invalid.
+NORM_TOLERANCE = 1e-3
+
+# Holds the ARN of the role in the Machine Learning account that may call the endpoints.
+INVOKE_ROLE_ARN_PARAMETER = "/catalogue_pipeline/image_embedder/invoke_role_arn"
+
+# The endpoint is busy or restarting, and the same request can succeed later.
+RETRYABLE_MODEL_STATUSES = {429, 503}
+RETRYABLE_ERROR_CODES = {"ThrottlingException", "ServiceUnavailable"}
+
+
+class EmbeddingEndpointError(Exception):
+    """Raised when a request fails as a whole, or its response cannot be trusted."""
+
+
+class EndpointBusyError(EmbeddingEndpointError):
+    """Raised when the endpoint is still busy or unavailable after every retry."""
+
+
+class ModelVersionMismatchError(EmbeddingEndpointError):
+    """Raised when the endpoint reports a model version other than the configured one."""
+
+
+@dataclass(frozen=True)
+class EmbeddingFailure:
+    """Why one image has no vector."""
+
+    code: str
+    message: str
+
+
+def endpoint_runtime_client(region: str = "eu-west-2") -> Any:
+    """Build a SageMaker runtime client that calls the endpoint as the invoke role."""
+    role_arn = get_ssm_parameter(INVOKE_ROLE_ARN_PARAMETER)
+    return assumed_role_session(role_arn).client(
+        "sagemaker-runtime", region_name=region
+    )
+
+
+def _is_retryable(error: ClientError) -> bool:
+    code = error.response.get("Error", {}).get("Code")
+    if code == "ModelError":
+        return error.response.get("OriginalStatusCode") in RETRYABLE_MODEL_STATUSES
+    return code in RETRYABLE_ERROR_CODES
+
+
+class ImageEmbeddingClient:
+    def __init__(
+        self,
+        runtime_client: Any,
+        endpoint_name: str,
+        model_version: str,
+        dimensions: int,
+        retry_seconds: float = 300,
+    ):
+        self.runtime_client = runtime_client
+        self.endpoint_name = endpoint_name
+        self.model_version = model_version
+        self.dimensions = dimensions
+        self.retry_seconds = retry_seconds
+
+    def embed(
+        self, images: dict[str, bytes]
+    ) -> dict[str, list[float] | EmbeddingFailure]:
+        """Embed a batch of JPEGs, returning a unit-length vector or a failure for each id."""
+        if not images:
+            return {}
+        if len(images) > MAX_IMAGES_PER_REQUEST:
+            raise ValueError(
+                f"{len(images)} images in one request, "
+                f"the endpoint accepts {MAX_IMAGES_PER_REQUEST}"
+            )
+
+        body = json.dumps(
+            {
+                "images": [
+                    {"id": image_id, "data": base64.b64encode(data).decode("ascii")}
+                    for image_id, data in images.items()
+                ]
+            }
+        )
+        response = self._invoke_with_retries(body)
+
+        reported_version = response.get("model_version")
+        if reported_version != self.model_version:
+            raise ModelVersionMismatchError(
+                f"Endpoint {self.endpoint_name} reported model version "
+                f"{reported_version}, expected {self.model_version}"
+            )
+
+        results = response.get("results", [])
+        returned_ids = [result.get("id") for result in results]
+        if returned_ids != list(images):
+            raise EmbeddingEndpointError(
+                f"Endpoint {self.endpoint_name} returned results for different "
+                "images, or in a different order, than the request"
+            )
+
+        return {result["id"]: self._parse_result(result) for result in results}
+
+    def _invoke_with_retries(self, body: str) -> dict:
+        retrying_invoke = backoff.on_exception(
+            backoff.expo,
+            EndpointBusyError,
+            max_time=self.retry_seconds,
+            jitter=backoff.full_jitter,
+            on_backoff=self._log_retry,
+        )(self._invoke)
+        return retrying_invoke(body)
+
+    def _invoke(self, body: str) -> dict:
+        try:
+            response = self.runtime_client.invoke_endpoint(
+                EndpointName=self.endpoint_name,
+                ContentType="application/json",
+                Accept="application/json",
+                Body=body,
+            )
+        except ClientError as e:
+            if _is_retryable(e):
+                raise EndpointBusyError(str(e)) from e
+            raise EmbeddingEndpointError(str(e)) from e
+
+        parsed: dict = json.loads(response["Body"].read())
+        return parsed
+
+    def _log_retry(self, details: Any) -> None:
+        logger.warning(
+            "Image embedding endpoint busy, retrying",
+            endpoint_name=self.endpoint_name,
+            error=str(details["exception"]),
+            tries=details["tries"],
+        )
+
+    def _parse_result(self, result: dict) -> list[float] | EmbeddingFailure:
+        if result.get("status") != "ok":
+            error = result.get("error") or {}
+            return EmbeddingFailure(
+                code=error.get("code", "unknown"), message=error.get("message", "")
+            )
+
+        vector = np.asarray(result.get("embedding"), dtype=np.float32)
+        if vector.shape != (self.dimensions,):
+            return EmbeddingFailure(
+                "invalid_vector",
+                f"Vector has shape {vector.shape}, expected ({self.dimensions},)",
+            )
+        if not np.isfinite(vector).all():
+            return EmbeddingFailure("invalid_vector", "Vector has non-finite values")
+
+        norm = float(np.linalg.norm(vector))
+        if abs(norm - 1) > NORM_TOLERANCE:
+            return EmbeddingFailure(
+                "invalid_vector", f"Vector has length {norm:.4f}, expected 1"
+            )
+
+        normalised: list[float] = (vector / np.linalg.norm(vector)).tolist()
+        return normalised
