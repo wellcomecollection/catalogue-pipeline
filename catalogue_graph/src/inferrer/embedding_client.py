@@ -24,6 +24,9 @@ NORM_TOLERANCE = 1e-3
 # Holds the ARN of the role in the Machine Learning account that may call the endpoints.
 INVOKE_ROLE_ARN_PARAMETER = "/catalogue_pipeline/image_embedder/invoke_role_arn"
 
+# The failure code for a vector that the endpoint returned and the client rejected.
+INVALID_VECTOR = "invalid_vector"
+
 # The endpoint is busy or restarting, and the same request can succeed later.
 RETRYABLE_MODEL_STATUSES = {429, 503}
 RETRYABLE_ERROR_CODES = {"ThrottlingException", "ServiceUnavailable"}
@@ -162,16 +165,16 @@ class ImageEmbeddingClient:
         vector = np.asarray(result.get("embedding"), dtype=np.float32)
         if vector.shape != (self.dimensions,):
             return EmbeddingFailure(
-                "invalid_vector",
+                INVALID_VECTOR,
                 f"Vector has shape {vector.shape}, expected ({self.dimensions},)",
             )
         if not np.isfinite(vector).all():
-            return EmbeddingFailure("invalid_vector", "Vector has non-finite values")
+            return EmbeddingFailure(INVALID_VECTOR, "Vector has non-finite values")
 
         norm = float(np.linalg.norm(vector))
         if abs(norm - 1) > NORM_TOLERANCE:
             return EmbeddingFailure(
-                "invalid_vector", f"Vector has length {norm:.4f}, expected 1"
+                INVALID_VECTOR, f"Vector has length {norm:.4f}, expected 1"
             )
 
         normalised: list[float] = (vector / np.linalg.norm(vector)).tolist()

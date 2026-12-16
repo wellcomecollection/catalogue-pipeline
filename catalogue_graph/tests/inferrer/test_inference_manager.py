@@ -12,7 +12,6 @@ from PIL import Image
 from inferrer.adapters import (
     ASPECT_RATIO_INFERRER,
     FEATURE_INFERRER,
-    FEATURE_VECTOR_SIZE,
     PALETTE_INFERRER,
     Inferrer,
 )
@@ -30,6 +29,7 @@ from inferrer.steps.inference_manager import (
 from ingestor.models.augmented.image import InferredData
 from models.incremental_window import IncrementalWindow
 from tests.inferrer.factories import (
+    FEATURE_VECTOR_SIZE,
     VGG16,
     encode_floats,
     inference_config,
@@ -607,7 +607,7 @@ def test_handler_writes_the_other_images_before_failing(
 def test_handler_writes_the_batches_after_a_failed_image(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(inference_manager.ImageInferenceTransformer, "batch_size", 1)
+    monkeypatch.setattr(inference_manager.InferenceTransformer, "batch_size", 1)
     event = _seed_images(
         tmp_path,
         monkeypatch,
@@ -755,7 +755,7 @@ def test_handler_fails_when_cache_rows_cannot_be_staged(
 def test_handler_stops_at_the_batch_whose_cache_rows_cannot_be_staged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(inference_manager.ImageInferenceTransformer, "batch_size", 1)
+    monkeypatch.setattr(inference_manager.InferenceTransformer, "batch_size", 1)
     event = _seed_images(
         tmp_path,
         monkeypatch,

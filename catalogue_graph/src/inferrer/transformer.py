@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Iterable
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Generator, Iterable
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
-from functools import partial
 
 import structlog
+from pydantic import ValidationError
 
 from core.document import Document
 from core.source import BaseSource
@@ -56,27 +56,22 @@ def build_augmented(
 
 
 class SkipImage(Exception):
-    """Raised by an augment function for an image that is left out without being
-    an error. The message says why."""
+    """Raised for an image that is left out without being an error. The message
+    says why."""
 
 
-class ImageInferenceTransformer(BatchTransformer):
-    """Augments each batch of images, in parallel when given a thread pool. An
-    image whose augmentation raises SkipImage is skipped and counted, and any
-    other failure is recorded as an error for that image."""
+class ImageAugmentationTransformer(BatchTransformer):
+    """Augments each batch of images. An image whose augmentation raises
+    SkipImage is skipped and counted, and any other failure is recorded as an
+    error for that image."""
 
     batch_size = INFERENCE_BATCH_SIZE
 
-    def __init__(
-        self,
-        source: BaseSource,
-        augment: Callable[[InitialImage], AugmentedImage],
-        pool: ThreadPoolExecutor | None = None,
-    ):
+    def __init__(self, source: BaseSource, pool: ThreadPoolExecutor | None = None):
         super().__init__()
         self.source = source
-        self.augment = augment
-        self.pool = pool
+        # Without a pool, the images are augmented one at a time.
+        self.pool = pool or ThreadPoolExecutor(max_workers=1)
         self.processed_ids: set[str] = set()
         self.skipped_count = 0
 
@@ -84,33 +79,41 @@ class ImageInferenceTransformer(BatchTransformer):
     def processed_count(self) -> int:
         return len(self.processed_ids)
 
+    def augment(self, image: InitialImage) -> AugmentedImage:
+        """The augmented image, for a transformer that augments one image at a time."""
+        raise NotImplementedError(
+            "Each image transformer must implement `augment` or `augment_batch`."
+        )
+
+    def augment_batch(self, images: list[InitialImage]) -> list[Future[AugmentedImage]]:
+        """A future for each image, in order, that returns its augmented image or
+        raises the reason there is none."""
+        return [self.pool.submit(self.augment, image) for image in images]
+
     def transform(self, raw_nodes: Iterable[dict]) -> Generator[Document]:
-        raw_images = list(raw_nodes)
-        self.processed_ids.update(raw["state"]["canonicalId"] for raw in raw_images)
-        results = self._results(raw_images)
-        for raw_image, result in zip(raw_images, results, strict=True):
-            image_id = raw_image["state"]["canonicalId"]
+        images: dict[str, InitialImage] = {}
+        for raw in raw_nodes:
+            image_id = raw["state"]["canonicalId"]
+            self.processed_ids.add(image_id)
             try:
-                document = result()
+                images[image_id] = InitialImage.model_validate(raw)
+            except ValidationError as e:
+                self._failed(image_id, e)
+
+        futures = self.augment_batch(list(images.values()))
+        for image_id, future in zip(images, futures, strict=True):
+            try:
+                document = augmented_document(future.result())
             except SkipImage as e:
                 logger.warning("Skipping image", image_id=image_id, reason=str(e))
                 self.skipped_count += 1
             except Exception as e:
-                logger.error(
-                    "Image could not be augmented", image_id=image_id, error=repr(e)
-                )
-                self._add_error(e, "augment", image_id)
+                self._failed(image_id, e)
             else:
                 yield document
 
-    def _results(self, raw_images: list[dict]) -> list[Callable[[], Document]]:
-        """A call for each image that returns its document or raises. With a
-        pool, every image is submitted to it first."""
-        if self.pool is None:
-            return [partial(self._augment, raw) for raw in raw_images]
-        futures = [self.pool.submit(self._augment, raw) for raw in raw_images]
-        return [future.result for future in futures]
-
-    def _augment(self, raw_image: dict) -> Document:
-        image = self.augment(InitialImage.model_validate(raw_image))
-        return augmented_document(image)
+    def _failed(self, image_id: str, error: Exception) -> None:
+        logger.error(
+            "Image could not be augmented", image_id=image_id, error=repr(error)
+        )
+        self._add_error(error, "augment", image_id)

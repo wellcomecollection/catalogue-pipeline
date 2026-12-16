@@ -16,7 +16,7 @@ from inferrer.image_downloader import (
 )
 from inferrer.models import InitialImage
 from inferrer.transformer import (
-    ImageInferenceTransformer,
+    ImageAugmentationTransformer,
     SkipImage,
     augmented_document,
 )
@@ -45,6 +45,22 @@ class _BatchSink:
     def write(self, documents: list[Document]) -> WriteResult:
         self.batches.append([document.target_id for document in documents])
         return WriteResult(accepted=list(documents))
+
+
+class ImageInferenceTransformer(ImageAugmentationTransformer):
+    """Augments each image with the given function."""
+
+    def __init__(
+        self,
+        source: BaseSource,
+        augment: Callable[[InitialImage], AugmentedImage],
+        pool: ThreadPoolExecutor | None = None,
+    ):
+        super().__init__(source, pool)
+        self.augment_function = augment
+
+    def augment(self, image: InitialImage) -> AugmentedImage:
+        return self.augment_function(image)
 
 
 def _augment(

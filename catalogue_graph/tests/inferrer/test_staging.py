@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 from freezegun import freeze_time
 from pyiceberg.io.pyarrow import schema_to_pyarrow
 
-from inferrer.adapters import FEATURE_VECTOR_SIZE
 from inferrer.cache.schemata import (
     FEATURES_ICEBERG_SCHEMA,
     IMAGE_PROPERTIES_ICEBERG_SCHEMA,
@@ -14,6 +13,7 @@ from inferrer.cache.staging import staging_s3_prefix
 from inferrer.config import ImageInferenceConfig
 from inferrer.models import InferenceManagerEvent
 from tests.inferrer.factories import (
+    FEATURE_VECTOR_SIZE,
     PALETTE_V1,
     VGG16,
     inference_config,
