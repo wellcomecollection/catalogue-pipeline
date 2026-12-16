@@ -25,7 +25,6 @@ from pydantic import BaseModel, Field
 
 from adapters.extractors.oai_pmh.folio.enrichment.enricher import (
     FolioInventoryEnricher,
-    SystemicDeletionError,
     SystemicRejectionError,
 )
 from adapters.extractors.oai_pmh.folio.enrichment.models import RejectedInventoryRecord
@@ -56,6 +55,7 @@ class EnrichmentResponse(BaseModel):
     items_changeset_ids: list[str] = Field(default_factory=list)
     requested_count: int = 0
     rejected_count: int = 0
+    withheld_deletion_count: int = 0
 
 
 def collect_instance_ids(
@@ -68,12 +68,19 @@ def collect_instance_ids(
 
 class RejectionReporter(Protocol):
     def __call__(
-        self, requested: int, rejected: list[RejectedInventoryRecord], failed: bool
+        self,
+        requested: int,
+        rejected: list[RejectedInventoryRecord],
+        withheld_deletions: list[str],
+        failed: bool,
     ) -> None: ...
 
 
 def _no_report(
-    requested: int, rejected: list[RejectedInventoryRecord], failed: bool
+    requested: int,
+    rejected: list[RejectedInventoryRecord],
+    withheld_deletions: list[str],
+    failed: bool,
 ) -> None:
     pass
 
@@ -86,8 +93,8 @@ def run_enrichment(
 ) -> EnrichmentResponse:
     """Core enrichment logic: changed bib instances -> upserted item rows.
 
-    ``report`` is called with the rejected records before the step fails too,
-    so the list survives the run that needs it most.
+    ``report`` is called with the rejected records and withheld deletions
+    before the step fails too, so the lists survive the run that needs them most.
     """
     instance_ids = collect_instance_ids(bib_store, event.changeset_ids)
     logger.info(
@@ -99,26 +106,21 @@ def run_enrichment(
     # Chunked so one task's memory and Iceberg filters stay bounded on big loads.
     items_changeset_ids: list[str] = []
     rejected: list[RejectedInventoryRecord] = []
+    withheld: list[str] = []
     for chunk in batched(instance_ids, ENRICHMENT_CHUNK_SIZE):
         try:
-            update, chunk_rejected = enricher.enrich(list(chunk))
+            update, chunk_rejected, chunk_withheld = enricher.enrich(list(chunk))
         except Exception as e:
-            # Report what earlier chunks rejected however this one fails.
-            failing = (
-                e.rejected
-                if isinstance(e, SystemicRejectionError | SystemicDeletionError)
-                else []
-            )
-            report(
-                len(instance_ids),
-                rejected + failing,
-                isinstance(e, SystemicRejectionError),
-            )
+            # Report what earlier chunks left out however this one fails.
+            systemic = e if isinstance(e, SystemicRejectionError) else None
+            failing = systemic.rejected if systemic else []
+            report(len(instance_ids), rejected + failing, withheld, bool(systemic))
             raise
         rejected += chunk_rejected
+        withheld += chunk_withheld
         if update:
             items_changeset_ids.append(update.changeset_id)
-    report(len(instance_ids), rejected, False)
+    report(len(instance_ids), rejected, withheld, False)
 
     return EnrichmentResponse(
         job_id=event.job_id,
@@ -126,6 +128,7 @@ def run_enrichment(
         items_changeset_ids=items_changeset_ids,
         requested_count=len(instance_ids),
         rejected_count=len(rejected),
+        withheld_deletion_count=len(withheld),
     )
 
 
@@ -133,21 +136,30 @@ def handler(
     event: EnrichmentEvent,
     *,
     use_rest_api_table: bool = True,
+    allow_bulk_deletions: bool = False,
     execution_context: ExecutionContext | None = None,
 ) -> EnrichmentResponse:
     setup_logging(execution_context)
     bib_store = FOLIO_CONFIG.build_adapter_store(use_rest_api_table=use_rest_api_table)
-    enricher = build_enricher(use_rest_api_table=use_rest_api_table)
+    enricher = build_enricher(
+        use_rest_api_table=use_rest_api_table,
+        allow_bulk_deletions=allow_bulk_deletions,
+    )
     config = FOLIO_CONFIG.config
 
     def report(
-        requested: int, rejected: list[RejectedInventoryRecord], failed: bool
+        requested: int,
+        rejected: list[RejectedInventoryRecord],
+        withheld_deletions: list[str],
+        failed: bool,
     ) -> None:
         FolioEnrichmentReport.build(
             adapter_type=config.adapter_name,
             job_id=event.job_id,
+            changeset_ids=event.changeset_ids,
             requested_count=requested,
             rejected=rejected,
+            withheld_deletions=withheld_deletions,
             failed=failed,
             # Local runs keep the list in the logs only.
             report_s3_bucket=config.report_s3_bucket if use_rest_api_table else None,
@@ -198,12 +210,21 @@ def local_handler(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Use the S3 Tables catalog instead of local storage",
     )
+    parser.add_argument(
+        "--allow-bulk-deletions",
+        action="store_true",
+        help="Apply inventory deletions over the cap, once confirmed in FOLIO",
+    )
     args = parser.parse_args()
 
     with open(args.event, encoding="utf-8") as f:
         event = EnrichmentEvent.model_validate(json.load(f))
 
-    response = handler(event, use_rest_api_table=args.use_rest_api_table)
+    response = handler(
+        event,
+        use_rest_api_table=args.use_rest_api_table,
+        allow_bulk_deletions=args.allow_bulk_deletions,
+    )
     print(json.dumps(response.model_dump(mode="json")))
 
 

@@ -9,7 +9,6 @@ from adapters.extractors.oai_pmh.folio.enrichment.enricher import (
     REJECTED_FLOOR,
     EnrichmentResult,
     FolioInventoryEnricher,
-    SystemicDeletionError,
     SystemicRejectionError,
 )
 from adapters.extractors.oai_pmh.folio.enrichment.models import (
@@ -142,7 +141,7 @@ def test_run_enrichment_reports_a_rejection_without_failing(
         EnrichmentEvent(job_id="job-1", changeset_ids=[changeset_id]),
         bib_store,
         enricher,
-        lambda requested, rejected, failed: reports.append(
+        lambda requested, rejected, withheld, failed: reports.append(
             (requested, [r.instance_id for r in rejected], failed)
         ),
     )
@@ -176,7 +175,7 @@ def test_run_enrichment_reports_rejections_before_failing(
             EnrichmentEvent(job_id="job-1", changeset_ids=[changeset_id]),
             bib_store,
             enricher,
-            lambda requested, rejected, failed: reports.append(
+            lambda requested, rejected, withheld, failed: reports.append(
                 (requested, len(rejected), failed)
             ),
         )
@@ -201,15 +200,16 @@ class FailingSecondChunkEnricher:
 
 
 @pytest.mark.parametrize(
-    ("error", "expected"),
+    ("error", "expected", "failed"),
     [
         (
-            SystemicDeletionError(
-                2, 2, [RejectedInventoryRecord(instance_id="inst-b", reason="bad")]
+            SystemicRejectionError(
+                [RejectedInventoryRecord(instance_id="inst-b", reason="bad")], 1
             ),
             ["inst-a", "inst-b"],
+            True,
         ),
-        (RuntimeError("FOLIO unavailable"), ["inst-a"]),
+        (RuntimeError("FOLIO unavailable"), ["inst-a"], False),
     ],
 )
 def test_run_enrichment_reports_earlier_rejections_when_a_later_chunk_fails(
@@ -217,6 +217,7 @@ def test_run_enrichment_reports_earlier_rejections_when_a_later_chunk_fails(
     monkeypatch: pytest.MonkeyPatch,
     error: Exception,
     expected: list[str],
+    failed: bool,
 ) -> None:
     monkeypatch.setattr(folio_enrich, "ENRICHMENT_CHUNK_SIZE", 1)
     bib_store = AdapterStore(temporary_table, BIB_NAMESPACE)
@@ -228,13 +229,41 @@ def test_run_enrichment_reports_earlier_rejections_when_a_later_chunk_fails(
             EnrichmentEvent(job_id="job-1", changeset_ids=[changeset_id]),
             bib_store,
             FailingSecondChunkEnricher(error),  # type: ignore[arg-type]
-            lambda requested, rejected, failed: reports.append(
+            lambda requested, rejected, withheld, failed: reports.append(
                 (requested, [r.instance_id for r in rejected], failed)
             ),
         )
 
     # failed stays reserved for systemic rejection.
-    assert reports == [(2, expected, False)]
+    assert reports == [(2, expected, failed)]
+
+
+def test_run_enrichment_reports_withheld_deletions_without_failing(
+    temporary_table: IcebergTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(folio_enrich, "ENRICHMENT_CHUNK_SIZE", 2)
+    bib_store = AdapterStore(temporary_table, BIB_NAMESPACE)
+    changeset_id = _seed_bib_changeset(bib_store, ["inst-1", "inst-2", "inst-3"])
+    reports: list[tuple[list[str], bool]] = []
+
+    class WithholdingEnricher:
+        def enrich(self, store_ids: list[str]) -> EnrichmentResult:
+            return EnrichmentResult(None, [], tuple(store_ids[:1]))
+
+    response = run_enrichment(
+        EnrichmentEvent(job_id="job-1", changeset_ids=[changeset_id]),
+        bib_store,
+        WithholdingEnricher(),  # type: ignore[arg-type]
+        lambda requested, rejected, withheld, failed: reports.append(
+            (withheld, failed)
+        ),
+    )
+
+    assert response.withheld_deletion_count == 2
+    assert len(reports) == 1
+    withheld, failed = reports[0]
+    assert len(withheld) == 2
+    assert not failed
 
 
 def test_report_writes_the_rejected_list_only_when_there_is_one() -> None:
@@ -254,6 +283,7 @@ def test_report_writes_the_rejected_list_only_when_there_is_one() -> None:
     assert {m.name: m.value for m in report.metrics} == {
         "requested_count": 5,
         "rejected_record_count": 1,
+        "withheld_deletion_count": 0,
     }
     assert report.model_dump(mode="json")["rejected"] == [
         {"instance_id": "i-1", "reason": "missing an id"}
@@ -267,6 +297,23 @@ def test_report_writes_the_rejected_list_only_when_there_is_one() -> None:
         report_s3_bucket="bucket",
     )
     assert not clean.publish_to_s3
+
+
+def test_report_writes_withheld_deletions_with_the_changesets_to_re_run() -> None:
+    report = FolioEnrichmentReport.build(
+        adapter_type="folio",
+        job_id="20261020T1200",
+        changeset_ids=["changeset-1"],
+        requested_count=5,
+        rejected=[],
+        withheld_deletions=["inst-1"],
+        report_s3_bucket="bucket",
+    )
+    assert report.publish_to_s3
+    assert {m.name: m.value for m in report.metrics}["withheld_deletion_count"] == 1
+    dumped = report.model_dump(mode="json")
+    assert dumped["withheld_deletions"] == ["inst-1"]
+    assert dumped["changeset_ids"] == ["changeset-1"]
 
 
 def test_a_newer_datestamp_with_unchanged_marc_is_re_enriched(

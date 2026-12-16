@@ -12,7 +12,8 @@ show. See wellcomecollection/platform#6815.
 
 A requested instance that comes back with no record (its last holdings deleted or
 suppressed, say) has its live inventory row soft-deleted, so the work drops the
-old items. Too many at once fails the step instead, as a bad response is likelier.
+old items. Too many at once are held back and reported instead, as a short response
+looks the same as a bulk withdrawal; a local run can apply them once confirmed.
 
 Identifier keying: the bib store row ``id`` is the full OAI identifier
 (``oai:<host>:<set>/<instance-uuid>``), but ``items-and-holdings`` is queried by the
@@ -70,25 +71,10 @@ class SystemicRejectionError(ValueError):
         )
 
 
-# Deleting more than this many instances' inventory, or this share of a fetch, looks
-# like a short or empty response rather than holdings being removed in FOLIO.
+# Deleting more than this many instances' inventory, or this share of a fetch, could
+# be a short response as easily as holdings removed in FOLIO, so it's held back.
 DELETED_FLOOR = 100
 DELETED_SHARE = 0.05
-
-
-class SystemicDeletionError(ValueError):
-    """Too many requested instances came back with no record in one fetch."""
-
-    def __init__(
-        self, deleted: int, requested: int, rejected: list[RejectedInventoryRecord]
-    ) -> None:
-        self.deleted = deleted
-        self.requested = requested
-        self.rejected = rejected
-        super().__init__(
-            f"{deleted} of {requested} requested FOLIO instances came back with no "
-            "inventory, which looks like a bad response rather than real deletions"
-        )
 
 
 class InventoryRows(NamedTuple):
@@ -99,6 +85,7 @@ class InventoryRows(NamedTuple):
 class EnrichmentResult(NamedTuple):
     update: PipelineStoreUpdate | None
     rejected: list[RejectedInventoryRecord]
+    withheld_deletions: tuple[str, ...] = ()
 
 
 def instance_uuid_from_store_id(store_id: str) -> str:
@@ -192,16 +179,19 @@ class FolioInventoryEnricher:
         self,
         inventory_client: FolioInventoryClient,
         inventory_store: AdapterStore,
+        *,
+        allow_bulk_deletions: bool = False,
     ) -> None:
         self._inventory_client = inventory_client
         self._inventory_store = inventory_store
+        self._allow_bulk_deletions = allow_bulk_deletions
 
     def enrich(self, store_ids: list[str]) -> EnrichmentResult:
         """Fetch and upsert items and holdings for the given bib store ids.
 
         ``store_ids`` are bib store ids (OAI identifiers). Returns the store update
         (carrying the items changeset id, or ``None`` when there is nothing to
-        write) and the records left out.
+        write), the records left out and the deletions held back.
         """
         if not store_ids:
             logger.info("No instance ids to enrich; skipping")
@@ -211,18 +201,30 @@ class FolioInventoryEnricher:
             self._inventory_client, store_ids, namespace=self._inventory_store.namespace
         )
         deletions = self._deletions_for_missing(store_ids, rows, rejected)
+        withheld: tuple[str, ...] = ()
         if deletions is not None:
             requested = len(set(store_ids))
-            if deletions.num_rows > max(DELETED_FLOOR, DELETED_SHARE * requested):
-                raise SystemicDeletionError(deletions.num_rows, requested, rejected)
-            rows = deletions if rows is None else pa.concat_tables([rows, deletions])
+            cap = max(DELETED_FLOOR, DELETED_SHARE * requested)
+            if deletions.num_rows > cap and not self._allow_bulk_deletions:
+                # Failing would re-run on every trigger and stall the adapter.
+                withheld = tuple(str(i) for i in deletions.column("id").to_pylist())
+                logger.error(
+                    "Withholding FOLIO inventory deletions until confirmed",
+                    withheld=len(withheld),
+                    requested=requested,
+                )
+                deletions = None
+            else:
+                rows = (
+                    deletions if rows is None else pa.concat_tables([rows, deletions])
+                )
         if rows is None:
             logger.info(
                 "Enrichment returned no instances to store",
                 requested=len(store_ids),
                 rejected=len(rejected),
             )
-            return EnrichmentResult(None, rejected)
+            return EnrichmentResult(None, rejected, withheld)
 
         update = self._inventory_store.incremental_update(rows)
 
@@ -235,8 +237,9 @@ class FolioInventoryEnricher:
             updated=len(update.updated_record_ids) if update else 0,
             deleted=deletions.num_rows if deletions is not None else 0,
             rejected=len(rejected),
+            withheld=len(withheld),
         )
-        return EnrichmentResult(update, rejected)
+        return EnrichmentResult(update, rejected, withheld)
 
     def _deletions_for_missing(
         self,

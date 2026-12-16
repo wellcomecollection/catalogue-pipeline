@@ -102,9 +102,12 @@ def build_inventory_client(
     )
 
 
-def build_enricher(*, use_rest_api_table: bool = True) -> FolioInventoryEnricher:
+def build_enricher(
+    *, use_rest_api_table: bool = True, allow_bulk_deletions: bool = False
+) -> FolioInventoryEnricher:
     """Build a fully wired enricher for the enrichment step."""
     return FolioInventoryEnricher(
         inventory_client=build_inventory_client(),
         inventory_store=build_inventory_store(use_rest_api_table=use_rest_api_table),
+        allow_bulk_deletions=allow_bulk_deletions,
     )
