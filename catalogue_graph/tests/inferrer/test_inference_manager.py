@@ -1,14 +1,19 @@
 import contextlib
 import hashlib
 import json
+from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 import pyarrow as pa
 import pytest
+from botocore.exceptions import ClientError
 from PIL import Image
 
+from core.source import BaseSource
 from inferrer.adapters import (
     ASPECT_RATIO_INFERRER,
     FEATURE_INFERRER,
@@ -17,11 +22,16 @@ from inferrer.adapters import (
 )
 from inferrer.cache.staging import staging_s3_prefix
 from inferrer.config import ImageInferenceConfig
+from inferrer.embedding_client import (
+    ImageEmbeddingClient,
+    ModelVersionMismatchError,
+)
 from inferrer.image_downloader import local_image_path
 from inferrer.models import InferenceManagerEvent
 from inferrer.steps import inference_manager
 from inferrer.steps.inference_manager import (
     InferenceFailedError,
+    InferenceTransformer,
     PoisonedImageError,
     event_validator,
     validate_inferred,
@@ -30,6 +40,7 @@ from ingestor.models.augmented.image import InferredData
 from models.incremental_window import IncrementalWindow
 from tests.inferrer.factories import (
     FEATURE_VECTOR_SIZE,
+    PALETTE_V1,
     VGG16,
     encode_floats,
     inference_config,
@@ -809,3 +820,241 @@ def test_handler_does_not_warn_when_every_id_is_found(
     inference_manager.handler(event, es_mode="private")
 
     assert "Initial images not found" not in caplog.text
+
+
+SIGLIP2 = "siglip2-test-p1"
+EMBEDDING_SIZE = 4
+ENDPOINT_CONFIG = ImageInferenceConfig(
+    aspect_ratio_in_process=True,
+    palette_in_process=True,
+    model_identity=SIGLIP2,
+    palette_encoder_version=PALETTE_V1,
+    embedding_endpoint_name="siglip2-test",
+    feature_vector_size=EMBEDDING_SIZE,
+)
+
+
+class FakeEmbeddingEndpoint:
+    """Stands in for the SageMaker runtime client, answering as the endpoint does."""
+
+    def __init__(self) -> None:
+        # The image ids of each request
+        self.requests: list[list[str]] = []
+        # The error code of each image the endpoint rejects
+        self.rejected: dict[str, str] = {}
+        # The model version reported for each request, where it is not SIGLIP2
+        self.model_versions: dict[int, str] = {}
+        self.error: Exception | None = None
+
+    def invoke_endpoint(self, **kwargs: Any) -> dict:
+        if self.error is not None:
+            raise self.error
+
+        image_ids = [image["id"] for image in json.loads(kwargs["Body"])["images"]]
+        self.requests.append(image_ids)
+        response = {
+            "model_version": self.model_versions.get(len(self.requests), SIGLIP2),
+            "results": [self._result(image_id) for image_id in image_ids],
+        }
+        return {"Body": BytesIO(json.dumps(response).encode())}
+
+    def _result(self, image_id: str) -> dict:
+        if image_id in self.rejected:
+            error = {"code": self.rejected[image_id], "message": "Rejected"}
+            return {"id": image_id, "status": "error", "error": error}
+        return {"id": image_id, "status": "ok", "embedding": [1.0, 0.0, 0.0, 0.0]}
+
+
+def _seed_endpoint_images(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    image_ids: list[str],
+    missing: tuple[str, ...] = (),
+) -> tuple[InferenceManagerEvent, FakeEmbeddingEndpoint]:
+    """Index an initial image for each id, on a pipeline date that uses an endpoint.
+
+    The thumbnail of a `missing` image is a 404.
+    """
+    endpoint = FakeEmbeddingEndpoint()
+    monkeypatch.setattr(inference_manager, "IMAGES_ROOT", str(tmp_path))
+    monkeypatch.setattr(inference_manager, "INFERENCE_CONFIG", ENDPOINT_CONFIG)
+    monkeypatch.setattr(inference_manager, "endpoint_runtime_client", lambda: endpoint)
+    mock_es_secrets("inferrer", PIPELINE_DATE)
+
+    for image_id in image_ids:
+        MockElasticsearchClient.index(
+            index=f"images-initial-{PIPELINE_DATE}",
+            id=image_id,
+            document=initial_image_doc(image_id, info_json_url(image_id)),
+        )
+        if image_id in missing:
+            MockRequest.mock_response(
+                method="GET", url=thumbnail_url(image_id), status_code=404
+            )
+        else:
+            MockRequest.mock_response(
+                method="GET", url=thumbnail_url(image_id), content_bytes=_jpeg(400, 200)
+            )
+
+    event = InferenceManagerEvent(
+        pipeline_date=PIPELINE_DATE, graph_date=PIPELINE_DATE, ids=image_ids
+    )
+    return event, endpoint
+
+
+def test_handler_embeds_a_batch_in_one_endpoint_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    image_ids = ["imgA", "imgB", "imgC"]
+    event, endpoint = _seed_endpoint_images(tmp_path, monkeypatch, image_ids)
+
+    result = inference_manager.handler(event, es_mode="private")
+
+    assert result.augmented_count == 3
+    assert [sorted(request) for request in endpoint.requests] == [image_ids]
+    assert _indexed_ids() == image_ids
+    for document in MockElasticsearchClient.inputs:
+        inferred = document["_source"]["state"]["inferredData"]
+        assert inferred["features"] == [1.0, 0.0, 0.0, 0.0]
+        assert len(inferred["paletteEmbedding"]) == 1000
+        assert inferred["aspectRatio"] == 2.0
+
+
+def test_handler_calls_no_sidecar_and_saves_no_file_on_an_endpoint_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event, _ = _seed_endpoint_images(tmp_path, monkeypatch, ["imgA", "imgB"])
+
+    inference_manager.handler(event, es_mode="private")
+
+    called_urls = sorted(call["url"] for call in MockRequest.calls)
+    assert called_urls == [thumbnail_url("imgA"), thumbnail_url("imgB")]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_handler_leaves_an_undownloadable_image_out_of_the_endpoint_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event, endpoint = _seed_endpoint_images(
+        tmp_path, monkeypatch, ["imgA", "imgGone", "imgB"], missing=("imgGone",)
+    )
+
+    result = inference_manager.handler(event, es_mode="private")
+
+    assert [sorted(request) for request in endpoint.requests] == [["imgA", "imgB"]]
+    assert _indexed_ids() == ["imgA", "imgB"]
+    assert result.download_failure_count == 1
+    assert _reported("failure_count") == 0
+
+
+def test_handler_makes_no_endpoint_request_when_no_thumbnail_downloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event, endpoint = _seed_endpoint_images(
+        tmp_path, monkeypatch, ["imgGone"], missing=("imgGone",)
+    )
+
+    result = inference_manager.handler(event, es_mode="private")
+
+    assert endpoint.requests == []
+    assert result.download_failure_count == 1
+
+
+def test_handler_fails_on_an_image_the_endpoint_rejects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event, endpoint = _seed_endpoint_images(
+        tmp_path, monkeypatch, ["imgA", "imgBad", "imgB"]
+    )
+    endpoint.rejected = {"imgBad": "undecodable_image"}
+
+    with pytest.raises(InferenceFailedError, match="1 of 3 images") as raised:
+        inference_manager.handler(event, es_mode="private")
+
+    assert "undecodable_image" in str(raised.value)
+    assert _indexed_ids() == ["imgA", "imgB"]
+    assert _reported("download_failure_count") == 0
+    assert _reported("failure_count") == 1
+
+
+def test_handler_fails_every_downloaded_image_of_a_failed_endpoint_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event, endpoint = _seed_endpoint_images(
+        tmp_path, monkeypatch, ["imgA", "imgGone", "imgB"], missing=("imgGone",)
+    )
+    response: Any = {"Error": {"Code": "ModelError"}, "OriginalStatusCode": 500}
+    endpoint.error = ClientError(response, "InvokeEndpoint")
+
+    with pytest.raises(InferenceFailedError, match="2 of 3 images"):
+        inference_manager.handler(event, es_mode="private")
+
+    assert _indexed_ids() == []
+    assert _reported("download_failure_count") == 1
+    assert _reported("failure_count") == 2
+
+
+def test_handler_writes_the_batches_after_a_failed_endpoint_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(inference_manager, "MAX_IMAGES_PER_REQUEST", 1)
+    event, endpoint = _seed_endpoint_images(
+        tmp_path, monkeypatch, ["imgA", "imgB", "imgC"]
+    )
+    endpoint.rejected = {"imgA": "image_too_large"}
+
+    with pytest.raises(InferenceFailedError, match="1 of 3 images"):
+        inference_manager.handler(event, es_mode="private")
+
+    assert len(endpoint.requests) == 3
+    assert _indexed_ids() == ["imgB", "imgC"]
+
+
+def test_handler_stops_when_the_endpoint_reports_another_model_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(inference_manager, "MAX_IMAGES_PER_REQUEST", 1)
+    event, endpoint = _seed_endpoint_images(
+        tmp_path, monkeypatch, ["imgA", "imgB", "imgC"]
+    )
+    endpoint.model_versions = {2: "siglip2-test-p2"}
+
+    with pytest.raises(ModelVersionMismatchError, match="siglip2-test-p2"):
+        inference_manager.handler(event, es_mode="private")
+
+    # The batch before the mismatch is written, and the one after is never requested
+    assert len(endpoint.requests) == 2
+    assert len(MockElasticsearchClient.inputs) == 1
+
+
+def test_handler_makes_no_endpoint_client_on_a_sidecar_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_endpoint() -> None:
+        raise AssertionError("A sidecar date built an endpoint client")
+
+    monkeypatch.setattr(inference_manager, "endpoint_runtime_client", no_endpoint)
+    event = _seed_images(tmp_path, monkeypatch, ["imgA", "imgB"])
+
+    result = inference_manager.handler(event, es_mode="private")
+
+    assert result.augmented_count == 2
+
+
+class _NoImages(BaseSource):
+    def stream_raw(self) -> Generator[dict]:
+        yield from ()
+
+
+def test_only_an_endpoint_date_uses_batches_that_fit_in_one_request() -> None:
+    source = _NoImages()
+    client = ImageEmbeddingClient(
+        FakeEmbeddingEndpoint(), "siglip2-test", SIGLIP2, EMBEDDING_SIZE
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sidecar_date = InferenceTransformer(source, pool)
+        endpoint_date = InferenceTransformer(source, pool, client)
+
+    assert sidecar_date.batch_size == 50
+    assert endpoint_date.batch_size == 32
