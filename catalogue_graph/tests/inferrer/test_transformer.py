@@ -56,7 +56,7 @@ class ImageInferenceTransformer(ImageAugmentationTransformer):
         augment: Callable[[InitialImage], AugmentedImage],
         pool: ThreadPoolExecutor | None = None,
     ):
-        super().__init__(source, pool)
+        super().__init__(source, pool or ThreadPoolExecutor(max_workers=1))
         self.augment_function = augment
 
     def augment(self, image: InitialImage) -> AugmentedImage:

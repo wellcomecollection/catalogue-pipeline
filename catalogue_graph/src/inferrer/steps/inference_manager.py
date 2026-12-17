@@ -34,7 +34,6 @@ from inferrer.aspect_ratio import aspect_ratio
 from inferrer.cache.staging import staging_sinks
 from inferrer.config import ImageInferenceConfig
 from inferrer.embedding_client import (
-    INVALID_VECTOR,
     MAX_IMAGES_PER_REQUEST,
     EmbeddingFailure,
     ImageEmbeddingClient,
@@ -251,12 +250,9 @@ class InferenceTransformer(ImageAugmentationTransformer):
             return {}
 
         embedding = embeddings.result()[thumbnail.image_id]
-        if not isinstance(embedding, EmbeddingFailure):
-            return {"features": embedding}
-        reason = f"{embedding.code}: {embedding.message}"
-        if embedding.code == INVALID_VECTOR:
-            raise EmbeddingFailedError(reason)
-        raise SkipImage(f"Embedding endpoint rejected the image: {reason}")
+        if isinstance(embedding, EmbeddingFailure):
+            raise EmbeddingFailedError(f"{embedding.code}: {embedding.message}")
+        return {"features": embedding}
 
 
 def embedding_client() -> ImageEmbeddingClient | None:

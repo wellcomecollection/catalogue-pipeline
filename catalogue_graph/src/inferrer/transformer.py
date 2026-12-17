@@ -67,11 +67,10 @@ class ImageAugmentationTransformer(BatchTransformer):
 
     batch_size = INFERENCE_BATCH_SIZE
 
-    def __init__(self, source: BaseSource, pool: ThreadPoolExecutor | None = None):
+    def __init__(self, source: BaseSource, pool: ThreadPoolExecutor):
         super().__init__()
         self.source = source
-        # Without a pool, the images are augmented one at a time.
-        self.pool = pool or ThreadPoolExecutor(max_workers=1)
+        self.pool = pool
         self.processed_ids: set[str] = set()
         self.skipped_count = 0
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import typing
 from argparse import ArgumentParser
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 
 import structlog
 
@@ -80,8 +81,13 @@ def augment_from_cache(
 class CacheCopyTransformer(ImageAugmentationTransformer):
     """Augments each image with its cached inferred data."""
 
-    def __init__(self, source: BaseSource, cached: Mapping[str, CachedInference]):
-        super().__init__(source)
+    def __init__(
+        self,
+        source: BaseSource,
+        pool: ThreadPoolExecutor,
+        cached: Mapping[str, CachedInference],
+    ):
+        super().__init__(source, pool)
         self.cached = cached
 
     def augment(self, image: InitialImage) -> AugmentedImage:
@@ -121,8 +127,10 @@ def handler(
     source = ImagesInitialDocumentSource(event, es_client)
     sink = ElasticsearchSink(es_client, get_images_augmented_index_name(event))
 
-    transformer = CacheCopyTransformer(source, cached)
-    result = transformer.stream_to(sink)
+    # A copy only reads its cached rows, so the images are copied one at a time.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        transformer = CacheCopyTransformer(source, pool, cached)
+        result = transformer.stream_to(sink)
 
     missing_ids = sorted(set(event.ids) - transformer.processed_ids)
     if missing_ids:

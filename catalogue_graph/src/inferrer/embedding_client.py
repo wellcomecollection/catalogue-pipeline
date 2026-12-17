@@ -162,7 +162,10 @@ class ImageEmbeddingClient:
                 code=error.get("code", "unknown"), message=error.get("message", "")
             )
 
-        vector = np.asarray(result.get("embedding"), dtype=np.float32)
+        try:
+            vector = np.asarray(result.get("embedding"), dtype=np.float32)
+        except (ValueError, TypeError) as e:
+            return EmbeddingFailure(INVALID_VECTOR, f"Vector is not numeric: {e}")
         if vector.shape != (self.dimensions,):
             return EmbeddingFailure(
                 INVALID_VECTOR,
