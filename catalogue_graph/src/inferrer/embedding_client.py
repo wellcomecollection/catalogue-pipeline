@@ -11,7 +11,12 @@ import backoff
 import numpy as np
 import structlog
 from botocore.config import Config
-from botocore.exceptions import ClientError, ConnectionError, HTTPClientError
+from botocore.exceptions import (
+    ClientError,
+    ConnectionError,
+    HTTPClientError,
+    IncompleteReadError,
+)
 
 from utils.aws import assumed_role_session, get_ssm_parameter
 
@@ -156,15 +161,18 @@ class ImageEmbeddingClient:
                 Accept="application/json",
                 Body=body,
             )
+            # The body arrives after the call returns, so reading it can fail too
+            parsed: dict = json.loads(response["Body"].read())
         except ClientError as e:
             if _is_retryable(e):
                 raise EndpointBusyError(str(e)) from e
             raise EmbeddingEndpointError(str(e)) from e
-        except (ConnectionError, HTTPClientError) as e:
-            # The endpoint could not be reached, or did not answer in time
+        except (ConnectionError, HTTPClientError, IncompleteReadError) as e:
+            # The endpoint could not be reached, or did not answer in full and in time
             raise EndpointBusyError(str(e)) from e
+        except json.JSONDecodeError as e:
+            raise EmbeddingEndpointError(f"Response is not JSON: {e}") from e
 
-        parsed: dict = json.loads(response["Body"].read())
         return parsed
 
     def _parse_result(self, result: dict) -> list[float] | EmbeddingFailure:

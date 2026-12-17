@@ -9,7 +9,9 @@ import pytest
 from botocore.exceptions import (
     ClientError,
     EndpointConnectionError,
+    IncompleteReadError,
     ReadTimeoutError,
+    ResponseStreamingError,
 )
 
 from inferrer import embedding_client
@@ -29,10 +31,20 @@ MODEL_VERSION = "siglip2-test-p1"
 UNIT_VECTOR = [0.6, 0.8, 0.0, 0.0]
 
 
+class BrokenBody:
+    """A response body that raises an error when it is read."""
+
+    def __init__(self, error: Exception):
+        self.error = error
+
+    def read(self) -> bytes:
+        raise self.error
+
+
 class StubRuntimeClient:
     """Answers each call with the next response, raising it if it is an error."""
 
-    def __init__(self, *responses: dict | Exception):
+    def __init__(self, *responses: dict | bytes | BrokenBody | Exception):
         self.responses = list(responses)
         self.calls: list[dict] = []
 
@@ -41,6 +53,10 @@ class StubRuntimeClient:
         response = self.responses.pop(0)
         if isinstance(response, Exception):
             raise response
+        if isinstance(response, BrokenBody):
+            return {"Body": response}
+        if isinstance(response, bytes):
+            return {"Body": BytesIO(response)}
         return {"Body": BytesIO(json.dumps(response).encode())}
 
 
@@ -231,6 +247,35 @@ def test_embed_retries_while_the_endpoint_is_busy(
 
     assert embeddings["imgA"] == pytest.approx(UNIT_VECTOR)
     assert len(runtime_client.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ReadTimeoutError(endpoint_url="https://runtime.test"),
+        ResponseStreamingError(error="connection broken"),
+        IncompleteReadError(actual_bytes=10, expected_bytes=20),
+    ],
+)
+def test_embed_retries_when_the_response_body_cannot_be_read(
+    error: Exception, no_sleep: None
+) -> None:
+    runtime_client = StubRuntimeClient(BrokenBody(error), _response(_ok("imgA")))
+
+    embeddings = _client(runtime_client).embed({"imgA": b"a"})
+
+    assert embeddings["imgA"] == pytest.approx(UNIT_VECTOR)
+    assert len(runtime_client.calls) == 2
+
+
+def test_embed_does_not_retry_a_response_that_is_not_json(no_sleep: None) -> None:
+    runtime_client = StubRuntimeClient(b"<html>", _response(_ok("imgA")))
+
+    with pytest.raises(EmbeddingEndpointError, match="not JSON") as raised:
+        _client(runtime_client).embed({"imgA": b"a"})
+
+    assert not isinstance(raised.value, EndpointBusyError)
+    assert len(runtime_client.calls) == 1
 
 
 def test_embed_gives_up_when_the_endpoint_stays_busy(
