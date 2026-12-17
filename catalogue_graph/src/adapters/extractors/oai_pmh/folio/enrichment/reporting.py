@@ -18,8 +18,14 @@ class FolioEnrichmentReport(OAIPMHReportBase):
 
     label: ClassVar[str] = "adapter_enrichment"
     job_id: str
+    changeset_ids: list[str] = Field(default_factory=list)
+    """The bib changesets enriched, for re-running a confirmed bulk deletion."""
+
     requested_count: int
     rejected: list[RejectedInventoryRecord] = Field(default_factory=list)
+    withheld_deletions: list[str] = Field(default_factory=list)
+    """Store ids whose inventory deletion was held back as too many for one run."""
+
     failed: bool = False
     """True when the step failed because the rejections looked systemic."""
 
@@ -38,6 +44,9 @@ class FolioEnrichmentReport(OAIPMHReportBase):
         return [
             PipelineMetric(name="requested_count", value=self.requested_count),
             PipelineMetric(name="rejected_record_count", value=len(self.rejected)),
+            PipelineMetric(
+                name="withheld_deletion_count", value=len(self.withheld_deletions)
+            ),
         ]
 
     @property
@@ -59,19 +68,24 @@ class FolioEnrichmentReport(OAIPMHReportBase):
         job_id: str,
         requested_count: int,
         rejected: list[RejectedInventoryRecord],
+        changeset_ids: list[str] | None = None,
+        withheld_deletions: list[str] | None = None,
         failed: bool = False,
         report_s3_bucket: str | None = None,
         report_s3_prefix: str = "dev",
         emit_metrics: bool = True,
     ) -> FolioEnrichmentReport:
-        """Only runs that rejected something are written to S3; every run emits metrics."""
+        """Only runs that left something out are written to S3; every run emits metrics."""
+        withheld = withheld_deletions or []
         return cls(
             adapter_type=adapter_type,
             job_id=job_id,
+            changeset_ids=changeset_ids or [],
             requested_count=requested_count,
             rejected=rejected,
+            withheld_deletions=withheld,
             failed=failed,
-            publish_to_s3=report_s3_bucket is not None and bool(rejected),
+            publish_to_s3=report_s3_bucket is not None and bool(rejected or withheld),
             report_s3_bucket=report_s3_bucket,
             report_s3_prefix=report_s3_prefix,
             emit_metrics=emit_metrics,

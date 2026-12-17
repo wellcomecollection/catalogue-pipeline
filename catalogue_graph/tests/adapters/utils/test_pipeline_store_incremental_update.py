@@ -306,6 +306,87 @@ def test_incremental_update_newer_timestamp_same_content(
     assert row["last_modified"] == base_time
 
 
+@pytest.mark.parametrize(
+    ("offset", "updated"),
+    [(timedelta(days=1), True), (timedelta(0), False), (timedelta(days=-1), False)],
+)
+def test_incremental_update_newer_timestamp_is_change(
+    temporary_table: IcebergTable, offset: timedelta, updated: bool
+) -> None:
+    """
+    Given a store that treats a newer timestamp as a change
+    When incremental_update has identical content
+    Then the record is updated only if its timestamp is newer
+    """
+    base_time = datetime(2025, 1, 1, 12, 0, 0, tzinfo=UTC)
+    temporary_table.append(
+        adapter_records_to_table(
+            [{"id": "eb0003", "content": "same", "last_modified": base_time}]
+        )
+    )
+
+    client = AdapterStore(
+        temporary_table, "test_namespace", newer_timestamp_is_change=True
+    )
+    result = client.incremental_update(
+        adapter_records_to_table(
+            [{"id": "eb0003", "content": "same", "last_modified": base_time + offset}]
+        )
+    )
+
+    row = temporary_table.scan().to_arrow().to_pylist()[0]
+    if updated:
+        assert result is not None
+        assert result.updated_record_ids == ["eb0003"]
+        assert row["last_modified"] == base_time + offset
+        assert row["changeset"] == result.changeset_id
+    else:
+        assert result is None
+        assert row["last_modified"] == base_time
+
+
+def test_incremental_update_restores_a_deleted_record_with_unchanged_content(
+    temporary_table: IcebergTable,
+) -> None:
+    """
+    Given a soft-deleted record, which keeps its content
+    When incremental_update brings it back live with the same content
+    Then the record is updated and live again
+    """
+    base_time = datetime(2025, 1, 1, 12, 0, 0, tzinfo=UTC)
+    temporary_table.append(
+        adapter_records_to_table(
+            [
+                {
+                    "id": "eb0004",
+                    "content": "kept",
+                    "last_modified": base_time,
+                    "deleted": True,
+                }
+            ]
+        )
+    )
+
+    client = AdapterStore(temporary_table, "test_namespace")
+    result = client.incremental_update(
+        adapter_records_to_table(
+            [
+                {
+                    "id": "eb0004",
+                    "content": "kept",
+                    "last_modified": base_time + timedelta(days=1),
+                    "deleted": False,
+                }
+            ]
+        )
+    )
+
+    assert result is not None
+    assert result.updated_record_ids == ["eb0004"]
+    row = temporary_table.scan().to_arrow().to_pylist()[0]
+    assert row["deleted"] is False
+
+
 def test_incremental_update_mixed_timestamps(temporary_table: IcebergTable) -> None:
     """
     Given multiple existing records with various timestamps

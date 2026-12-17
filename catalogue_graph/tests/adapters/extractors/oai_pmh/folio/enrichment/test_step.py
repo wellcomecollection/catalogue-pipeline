@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid1
 
@@ -6,15 +7,18 @@ from pyiceberg.table import Table as IcebergTable
 
 from adapters.extractors.oai_pmh.folio.enrichment.enricher import (
     REJECTED_FLOOR,
+    EnrichmentResult,
     FolioInventoryEnricher,
     SystemicRejectionError,
 )
 from adapters.extractors.oai_pmh.folio.enrichment.models import (
+    FolioEnrichedInstance,
     InventoryFetch,
     RejectedInventoryRecord,
     parse_inventory_records,
 )
 from adapters.extractors.oai_pmh.folio.enrichment.reporting import FolioEnrichmentReport
+from adapters.steps.oai_pmh import folio_enrich
 from adapters.steps.oai_pmh.folio_enrich import (
     EnrichmentEvent,
     collect_instance_ids,
@@ -23,7 +27,7 @@ from adapters.steps.oai_pmh.folio_enrich import (
 from adapters.utils.adapter_store import AdapterStore
 from adapters.utils.iceberg import LocalIcebergTableConfig, get_local_table
 from tests.adapters.conftest import adapter_records_to_table
-from tests.adapters.transformers.folio.helpers import fixture_record
+from tests.adapters.transformers.folio.helpers import fixture_item_ids, fixture_record
 
 BIB_NAMESPACE = "folio"
 INVENTORY_NAMESPACE = "folio-inventory"
@@ -137,7 +141,7 @@ def test_run_enrichment_reports_a_rejection_without_failing(
         EnrichmentEvent(job_id="job-1", changeset_ids=[changeset_id]),
         bib_store,
         enricher,
-        lambda requested, rejected, failed: reports.append(
+        lambda requested, rejected, withheld, failed: reports.append(
             (requested, [r.instance_id for r in rejected], failed)
         ),
     )
@@ -171,12 +175,95 @@ def test_run_enrichment_reports_rejections_before_failing(
             EnrichmentEvent(job_id="job-1", changeset_ids=[changeset_id]),
             bib_store,
             enricher,
-            lambda requested, rejected, failed: reports.append(
+            lambda requested, rejected, withheld, failed: reports.append(
                 (requested, len(rejected), failed)
             ),
         )
 
     assert reports == [(len(ids), len(ids), True)]
+
+
+class FailingSecondChunkEnricher:
+    """Rejects a record in the first chunk, then fails the second."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls = 0
+
+    def enrich(self, store_ids: list[str]) -> EnrichmentResult:
+        self.calls += 1
+        if self.calls > 1:
+            raise self.error
+        return EnrichmentResult(
+            None, [RejectedInventoryRecord(instance_id="inst-a", reason="bad")]
+        )
+
+
+@pytest.mark.parametrize(
+    ("error", "expected", "failed"),
+    [
+        (
+            SystemicRejectionError(
+                [RejectedInventoryRecord(instance_id="inst-b", reason="bad")], 1
+            ),
+            ["inst-a", "inst-b"],
+            True,
+        ),
+        (RuntimeError("FOLIO unavailable"), ["inst-a"], False),
+    ],
+)
+def test_run_enrichment_reports_earlier_rejections_when_a_later_chunk_fails(
+    temporary_table: IcebergTable,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    expected: list[str],
+    failed: bool,
+) -> None:
+    monkeypatch.setattr(folio_enrich, "ENRICHMENT_CHUNK_SIZE", 1)
+    bib_store = AdapterStore(temporary_table, BIB_NAMESPACE)
+    changeset_id = _seed_bib_changeset(bib_store, ["inst-1", "inst-2"])
+    reports: list[tuple[int, list[str | None], bool]] = []
+
+    with pytest.raises(type(error)):
+        run_enrichment(
+            EnrichmentEvent(job_id="job-1", changeset_ids=[changeset_id]),
+            bib_store,
+            FailingSecondChunkEnricher(error),  # type: ignore[arg-type]
+            lambda requested, rejected, withheld, failed: reports.append(
+                (requested, [r.instance_id for r in rejected], failed)
+            ),
+        )
+
+    # failed stays reserved for systemic rejection.
+    assert reports == [(2, expected, failed)]
+
+
+def test_run_enrichment_reports_withheld_deletions_without_failing(
+    temporary_table: IcebergTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(folio_enrich, "ENRICHMENT_CHUNK_SIZE", 2)
+    bib_store = AdapterStore(temporary_table, BIB_NAMESPACE)
+    changeset_id = _seed_bib_changeset(bib_store, ["inst-1", "inst-2", "inst-3"])
+    reports: list[tuple[list[str], bool]] = []
+
+    class WithholdingEnricher:
+        def enrich(self, store_ids: list[str]) -> EnrichmentResult:
+            return EnrichmentResult(None, [], tuple(store_ids[:1]))
+
+    response = run_enrichment(
+        EnrichmentEvent(job_id="job-1", changeset_ids=[changeset_id]),
+        bib_store,
+        WithholdingEnricher(),  # type: ignore[arg-type]
+        lambda requested, rejected, withheld, failed: reports.append(
+            (withheld, failed)
+        ),
+    )
+
+    assert response.withheld_deletion_count == 2
+    assert len(reports) == 1
+    withheld, failed = reports[0]
+    assert len(withheld) == 2
+    assert not failed
 
 
 def test_report_writes_the_rejected_list_only_when_there_is_one() -> None:
@@ -196,6 +283,7 @@ def test_report_writes_the_rejected_list_only_when_there_is_one() -> None:
     assert {m.name: m.value for m in report.metrics} == {
         "requested_count": 5,
         "rejected_record_count": 1,
+        "withheld_deletion_count": 0,
     }
     assert report.model_dump(mode="json")["rejected"] == [
         {"instance_id": "i-1", "reason": "missing an id"}
@@ -209,3 +297,95 @@ def test_report_writes_the_rejected_list_only_when_there_is_one() -> None:
         report_s3_bucket="bucket",
     )
     assert not clean.publish_to_s3
+
+
+def test_report_writes_withheld_deletions_with_the_changesets_to_re_run() -> None:
+    report = FolioEnrichmentReport.build(
+        adapter_type="folio",
+        job_id="20261020T1200",
+        changeset_ids=["changeset-1"],
+        requested_count=5,
+        rejected=[],
+        withheld_deletions=["inst-1"],
+        report_s3_bucket="bucket",
+    )
+    assert report.publish_to_s3
+    assert {m.name: m.value for m in report.metrics}["withheld_deletion_count"] == 1
+    dumped = report.model_dump(mode="json")
+    assert dumped["withheld_deletions"] == ["inst-1"]
+    assert dumped["changeset_ids"] == ["changeset-1"]
+
+
+def test_a_newer_datestamp_with_unchanged_marc_is_re_enriched(
+    temporary_table: IcebergTable,
+) -> None:
+    """An item edit advances the datestamp but not the MARC (platform#6815)."""
+    first = datetime(2025, 1, 1, 12, 0, 0, tzinfo=UTC)
+    bib_store = AdapterStore(
+        temporary_table, BIB_NAMESPACE, newer_timestamp_is_change=True
+    )
+    inventory_store = _local_store(INVENTORY_NAMESPACE)
+    before = fixture_record("inst-1")
+    before["items"].pop()
+    client = FakeInventoryClient({"inst-1": before})
+    enricher = FolioInventoryEnricher(client, inventory_store)  # type: ignore[arg-type]
+
+    def harvest(datestamp: datetime) -> list[str]:
+        rows = adapter_records_to_table(
+            [
+                {
+                    "id": "inst-1",
+                    "content": "<record>inst-1</record>",
+                    "last_modified": datestamp,
+                }
+            ],
+            namespace=BIB_NAMESPACE,
+        )
+        update = bib_store.incremental_update(rows)
+        return [update.changeset_id] if update else []
+
+    run_enrichment(
+        EnrichmentEvent(job_id="job-1", changeset_ids=harvest(first)),
+        bib_store,
+        enricher,
+    )
+
+    # An item is added in FOLIO; the harvest returns the same MARC, a day newer.
+    client.responses["inst-1"] = fixture_record("inst-1")
+    changeset_ids = harvest(first + timedelta(days=1))
+    assert changeset_ids
+
+    response = run_enrichment(
+        EnrichmentEvent(job_id="job-2", changeset_ids=changeset_ids),
+        bib_store,
+        enricher,
+    )
+
+    assert response.requested_count == 1
+    assert len(response.items_changeset_ids) == 1
+    rows = inventory_store.get_records_by_changesets(response.items_changeset_ids)
+    stored = FolioEnrichedInstance.from_store_content(rows.to_pylist()[0]["content"])
+    assert [i.id for i in stored.items] == fixture_item_ids()
+
+
+def test_run_enrichment_enriches_in_chunks(
+    temporary_table: IcebergTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(folio_enrich, "ENRICHMENT_CHUNK_SIZE", 2)
+    ids = ["inst-1", "inst-2", "inst-3"]
+    bib_store = AdapterStore(temporary_table, BIB_NAMESPACE)
+    changeset_id = _seed_bib_changeset(bib_store, ids)
+    inventory_store = _local_store(INVENTORY_NAMESPACE)
+    client = FakeInventoryClient({i: fixture_record(i) for i in ids})
+    enricher = FolioInventoryEnricher(client, inventory_store)  # type: ignore[arg-type]
+
+    response = run_enrichment(
+        EnrichmentEvent(job_id="job-1", changeset_ids=[changeset_id]),
+        bib_store,
+        enricher,
+    )
+
+    assert response.requested_count == 3
+    assert len(response.items_changeset_ids) == 2
+    stored = inventory_store.get_records_by_changesets(response.items_changeset_ids)
+    assert sorted(str(i) for i in stored.column("id").to_pylist()) == ids

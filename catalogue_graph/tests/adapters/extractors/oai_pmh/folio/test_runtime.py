@@ -143,3 +143,20 @@ def test_folio_runtime_build_oai_client() -> None:
     assert oai_client.request_backoff_factor == config.OAI_BACKOFF_FACTOR
     assert oai_client.request_max_backoff == config.OAI_BACKOFF_MAX
     oai_client._client.close()
+
+
+def test_folio_bib_store_treats_a_newer_datestamp_as_a_change() -> None:
+    with patch.object(FolioRuntimeConfig, "build_adapter_table"):
+        store = FOLIO_CONFIG.build_adapter_store(use_rest_api_table=False)
+
+    assert store.newer_timestamp_is_change is True
+    assert store.namespace == "folio"
+
+
+def test_axiell_store_compares_content_only() -> None:
+    from adapters.extractors.oai_pmh.axiell.runtime import AXIELL_CONFIG
+
+    with patch.object(type(AXIELL_CONFIG), "build_adapter_table"):
+        store = AXIELL_CONFIG.build_adapter_store(use_rest_api_table=False)
+
+    assert store.newer_timestamp_is_change is False
