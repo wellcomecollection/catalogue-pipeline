@@ -146,6 +146,23 @@ class PipelineStore(ABC):
         )
         return self.get_namespace_records(row_filter, snapshot_id)
 
+    def get_ids_by_changesets(self, changeset_ids: list[str]) -> list[str]:
+        """Return the ids written under any of the changesets, reading only ids."""
+        changeset_filter = In("changeset", changeset_ids)
+        snapshot_id = self.current_snapshot_id()
+        min_last_modified = self._get_min_last_modified(changeset_filter, snapshot_id)
+        if min_last_modified is None:
+            return []
+        row_filter = And(
+            EqualTo("namespace", self.namespace),
+            changeset_filter,
+            GreaterThanOrEqual("last_modified", min_last_modified),
+        )
+        table = self.table.scan(
+            row_filter=row_filter, snapshot_id=snapshot_id, selected_fields=("id",)
+        ).to_arrow()
+        return cast("list[str]", table.column("id").to_pylist())
+
     def _get_min_last_modified(
         self, iceberg_filter: BooleanExpression, snapshot_id: int | None
     ) -> datetime | None:

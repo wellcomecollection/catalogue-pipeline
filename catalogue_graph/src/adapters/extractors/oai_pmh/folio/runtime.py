@@ -17,6 +17,7 @@ from adapters.extractors.oai_pmh.folio.clients import (
 )
 from adapters.extractors.oai_pmh.folio.config import FOLIO_ADAPTER_CONFIG
 from adapters.extractors.oai_pmh.runtime import OAIPMHAdapterConfig, OAIPMHRuntimeConfig
+from adapters.utils.adapter_store import AdapterStore
 
 
 class FolioRuntimeConfig(OAIPMHRuntimeConfig):
@@ -32,6 +33,20 @@ class FolioRuntimeConfig(OAIPMHRuntimeConfig):
     def get_oai_endpoint(self) -> str:
         """Get the OAI-PMH endpoint URL from SSM."""
         return _oai_endpoint()
+
+    def build_adapter_store(self, *, use_rest_api_table: bool = True) -> AdapterStore:
+        """Build the bib store, writing a record whenever its datestamp advances.
+
+        An item or holdings edit advances the datestamp but often not the MARC, and
+        the bib changeset is what triggers re-enrichment. See
+        wellcomecollection/platform#6815.
+        """
+        table = self.build_adapter_table(use_rest_api_table=use_rest_api_table)
+        return AdapterStore(
+            table,
+            namespace=self.config.adapter_namespace,
+            newer_timestamp_is_change=True,
+        )
 
     def build_http_client(self) -> httpx.Client:
         """Build an authenticated HTTP client for FOLIO OAI-PMH requests.

@@ -57,12 +57,11 @@ enrichment closes that gap:
    changeset, fetches their items/holdings from mod-inventory-storage's
    `inventory-hierarchy/items-and-holdings` (chosen in
    wellcomecollection/platform#6581), and upserts them into the store. The bib
-   changeset is the trigger, and a bib row only joins one when its MARC changes.
-   The `marc21_withholdings` 952 carries some item fields (location names, call
-   number, material type, volume, barcode, copy number, permanent loan type) but not
-   item status, statistical codes, notes or anything on holdings. Changes to those
-   don't reach the inventory store until the next `--folio-inventory-only` rebuild
-   (wellcomecollection/platform#6815).
+   changeset is the trigger. The bib store writes a row whenever an instance's OAI
+   datestamp advances, not only when its MARC changes, because FOLIO advances the
+   datestamp for item and holdings edits that `marc21_withholdings` doesn't show
+   (wellcomecollection/platform#6815). An instance that comes back with no record has
+   its inventory row soft-deleted, so its work drops the old items.
 3. At **transform time** the FOLIO transformer joins the inventory store onto each bib
    record by instance id and parses the stored record with the models in the shared
    [`folio_inventory`](../../../../../packages/folio_inventory/) package; `FolioWorkBuilder` emits items carrying a `folio-item`
@@ -93,6 +92,35 @@ echo '{"job_id":"local","changeset_ids":["<bib-changeset-id>"]}' > /tmp/enrich_e
 FOLIO_INVENTORY_URL=https://<inventory-host> FOLIO_INVENTORY_TENANT=<tenant> \
   FOLIO_INVENTORY_USERNAME=<username> FOLIO_INVENTORY_PASSWORD=<password> \
   uv run python -m adapters.steps.oai_pmh.folio_enrich --use-cli --event /tmp/enrich_event.json
+```
+
+### Withheld deletions
+
+When more than 100 instances, or 5% of a chunk, would lose their inventory at once,
+the step holds those deletions back rather than failing, because a short response
+from FOLIO looks the same as a bulk withdrawal. A failed step would re-run on every
+trigger and stall the adapter. Everything else in the run is written and published,
+so those works keep their old items for now. The step's report under
+`reports/folio/adapter_enrichment/` in the adapter bucket lists the held-back ids
+and the run's bib `changeset_ids`, and the
+`folio-adapter-enrichment-withheld-deletions` alarm fires.
+
+Once the deletions are confirmed in FOLIO, re-run enrichment for those changesets
+with `--allow-bulk-deletions`, then publish a completed event for them so the
+transformer drops the items:
+
+```bash
+echo '{"job_id":"<job-id>","changeset_ids":["<bib-changeset-id>"]}' > /tmp/enrich_event.json
+
+AWS_PROFILE=platform-developer uv run python -m adapters.steps.oai_pmh.folio_enrich \
+  --use-cli --use-rest-api-table --allow-bulk-deletions --event /tmp/enrich_event.json
+
+AWS_PROFILE=platform-developer aws events put-events --entries '[{
+  "Source": "folio.adapter",
+  "DetailType": "folio.adapter.completed",
+  "EventBusName": "catalogue-pipeline-adapter-event-bus",
+  "Detail": "{\"transformer_type\":\"folio\",\"job_id\":\"<job-id>\",\"changeset_ids\":[\"<bib-changeset-id>\"]}"
+}]'
 ```
 
 To see the joined items end to end, bring up a local Elasticsearch and Kibana with the
