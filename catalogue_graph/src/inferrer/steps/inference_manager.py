@@ -1,16 +1,15 @@
 #!/usr/bin/env python
-"""Image inference manager (Python port of the Scala `inference_manager`).
+"""Image inference manager.
 
-Runs as an ECS task launched by the image-inferrer state machine. Given a
+Runs as an ECS task launched by the image-inferrer state machine. For a
 partition of image ids, it reads the `Image[Initial]` documents, downloads
-the IIIF thumbnail for each, calls the inferrer sidecars over localhost and
-computes the palette and aspect ratio itself where the pipeline date is set to,
-takes feature vectors from the embedding endpoint where the date is set to,
-assembles `InferredData`, and writes `Image[Augmented]` documents to the
-`images-augmented` index in batches. With the inference cache in use, it also
-stages each batch's cache rows in S3. An image is only written if every
-inferrer gives a result. The task fails after writing every batch if any image
-failed for a reason other than a missing asset.
+each IIIF thumbnail, infers the feature vector, palette and aspect ratio, and
+writes `Image[Augmented]` documents to the `images-augmented` index in batches.
+Depending on the pipeline date, the inferred values come from the inferrer
+sidecars, the embedding endpoint or the task itself. With the inference cache
+in use, each batch's cache rows are also staged in S3. An image is only written
+if every inferrer gives a result. The task fails after writing every batch if
+any image failed for a reason other than a missing asset.
 """
 
 from __future__ import annotations
@@ -154,7 +153,7 @@ def thumbnail_file(thumbnail: Thumbnail) -> Iterator[str]:
 
 
 def infer_with_sidecars(thumbnail: Thumbnail) -> dict:
-    """The data from the sidecars this pipeline date has, called at the same time."""
+    """Calls the configured sidecars in parallel and returns their combined data."""
     sidecars = INFERENCE_CONFIG.sidecars
     if not sidecars:
         return {}
@@ -172,7 +171,7 @@ def infer_with_sidecars(thumbnail: Thumbnail) -> dict:
 
 
 def infer_in_process(thumbnail: Thumbnail) -> dict:
-    """The data of the inferrers the manager runs itself."""
+    """Computes the aspect ratio and palette in the task, where configured."""
     config = INFERENCE_CONFIG
     inferred: dict = {}
     try:
@@ -190,8 +189,8 @@ Embeddings = dict[str, list[float] | EmbeddingFailure]
 
 
 class InferenceTransformer(ImageAugmentationTransformer):
-    """Infers the data of each image. With an embedding client, the feature
-    vectors of a batch come from one request to the endpoint."""
+    """Infers the data of each image. With an embedding client, each batch is
+    embedded in one request to the endpoint."""
 
     def __init__(
         self,
