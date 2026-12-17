@@ -33,6 +33,8 @@ RETRYABLE_MODEL_STATUSES = {429, 503}
 RETRYABLE_ERROR_CODES = {"ThrottlingException", "ServiceUnavailable"}
 # SageMaker itself failed or could not be reached, as opposed to the model.
 RETRYABLE_SERVICE_STATUSES = {429, 500, 502, 503, 504}
+# How long a request is retried while the endpoint is busy.
+RETRY_SECONDS = 300
 
 # SageMaker waits 60 seconds for the model, so its answer arrives within the read
 # timeout. The client retries by itself, so botocore makes one attempt.
@@ -77,6 +79,16 @@ def _is_retryable(error: ClientError) -> bool:
     return code in RETRYABLE_ERROR_CODES or status in RETRYABLE_SERVICE_STATUSES
 
 
+def _log_retry(details: Any) -> None:
+    client = details["args"][0]
+    logger.warning(
+        "Image embedding endpoint busy, retrying",
+        endpoint_name=client.endpoint_name,
+        error=str(details["exception"]),
+        tries=details["tries"],
+    )
+
+
 class ImageEmbeddingClient:
     def __init__(
         self,
@@ -84,13 +96,11 @@ class ImageEmbeddingClient:
         endpoint_name: str,
         model_version: str,
         dimensions: int,
-        retry_seconds: float = 300,
     ):
         self.runtime_client = runtime_client
         self.endpoint_name = endpoint_name
         self.model_version = model_version
         self.dimensions = dimensions
-        self.retry_seconds = retry_seconds
 
     def embed(
         self, images: dict[str, bytes]
@@ -112,7 +122,7 @@ class ImageEmbeddingClient:
                 ]
             }
         )
-        response = self._invoke_with_retries(body)
+        response = self._invoke(body)
 
         reported_version = response.get("model_version")
         if reported_version != self.model_version:
@@ -131,16 +141,13 @@ class ImageEmbeddingClient:
 
         return {result["id"]: self._parse_result(result) for result in results}
 
-    def _invoke_with_retries(self, body: str) -> dict:
-        retrying_invoke = backoff.on_exception(
-            backoff.expo,
-            EndpointBusyError,
-            max_time=self.retry_seconds,
-            jitter=backoff.full_jitter,
-            on_backoff=self._log_retry,
-        )(self._invoke)
-        return retrying_invoke(body)
-
+    @backoff.on_exception(
+        backoff.expo,
+        EndpointBusyError,
+        max_time=lambda: RETRY_SECONDS,
+        jitter=backoff.full_jitter,
+        on_backoff=_log_retry,
+    )
     def _invoke(self, body: str) -> dict:
         try:
             response = self.runtime_client.invoke_endpoint(
@@ -159,14 +166,6 @@ class ImageEmbeddingClient:
 
         parsed: dict = json.loads(response["Body"].read())
         return parsed
-
-    def _log_retry(self, details: Any) -> None:
-        logger.warning(
-            "Image embedding endpoint busy, retrying",
-            endpoint_name=self.endpoint_name,
-            error=str(details["exception"]),
-            tries=details["tries"],
-        )
 
     def _parse_result(self, result: dict) -> list[float] | EmbeddingFailure:
         if result.get("status") != "ok":

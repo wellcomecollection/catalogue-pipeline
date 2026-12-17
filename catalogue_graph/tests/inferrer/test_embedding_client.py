@@ -77,15 +77,12 @@ def _service_error(code: str, status: int = 400) -> ClientError:
     return ClientError(response, "InvokeEndpoint")
 
 
-def _client(
-    runtime_client: StubRuntimeClient, retry_seconds: float = 300
-) -> ImageEmbeddingClient:
+def _client(runtime_client: StubRuntimeClient) -> ImageEmbeddingClient:
     return ImageEmbeddingClient(
         runtime_client,
         endpoint_name=ENDPOINT_NAME,
         model_version=MODEL_VERSION,
         dimensions=len(UNIT_VECTOR),
-        retry_seconds=retry_seconds,
     )
 
 
@@ -236,11 +233,14 @@ def test_embed_retries_while_the_endpoint_is_busy(
     assert len(runtime_client.calls) == 3
 
 
-def test_embed_gives_up_when_the_endpoint_stays_busy(no_sleep: None) -> None:
+def test_embed_gives_up_when_the_endpoint_stays_busy(
+    monkeypatch: pytest.MonkeyPatch, no_sleep: None
+) -> None:
+    monkeypatch.setattr(embedding_client, "RETRY_SECONDS", 0)
     runtime_client = StubRuntimeClient(_model_error(429), _response(_ok("imgA")))
 
     with pytest.raises(EndpointBusyError, match="Received 429"):
-        _client(runtime_client, retry_seconds=0).embed({"imgA": b"a"})
+        _client(runtime_client).embed({"imgA": b"a"})
 
     assert len(runtime_client.calls) == 1
 
