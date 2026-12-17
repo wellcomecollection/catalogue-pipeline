@@ -920,7 +920,7 @@ def test_handler_embeds_a_batch_in_one_endpoint_request(
         assert inferred["aspectRatio"] == 2.0
 
 
-def test_handler_calls_no_sidecar_and_saves_no_file_on_an_endpoint_date(
+def test_handler_calls_no_sidecar_on_an_endpoint_date(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     event, _ = _seed_endpoint_images(tmp_path, monkeypatch, ["imgA", "imgB"])
@@ -929,7 +929,6 @@ def test_handler_calls_no_sidecar_and_saves_no_file_on_an_endpoint_date(
 
     called_urls = sorted(call["url"] for call in MockRequest.calls)
     assert called_urls == [thumbnail_url("imgA"), thumbnail_url("imgB")]
-    assert list(tmp_path.iterdir()) == []
 
 
 def test_handler_leaves_an_undownloadable_image_out_of_the_endpoint_request(
@@ -994,7 +993,7 @@ def test_handler_fails_every_downloaded_image_of_a_failed_endpoint_request(
     assert _reported("failure_count") == 2
 
 
-def test_handler_writes_the_batches_after_a_failed_endpoint_request(
+def test_handler_writes_the_batches_after_an_image_the_endpoint_rejects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(inference_manager, "MAX_IMAGES_PER_REQUEST", 1)

@@ -10,7 +10,8 @@ from typing import Any
 import backoff
 import numpy as np
 import structlog
-from botocore.exceptions import ClientError
+from botocore.config import Config
+from botocore.exceptions import ClientError, ConnectionError, HTTPClientError
 
 from utils.aws import assumed_role_session, get_ssm_parameter
 
@@ -30,6 +31,14 @@ INVALID_VECTOR = "invalid_vector"
 # The endpoint is busy or restarting, and the same request can succeed later.
 RETRYABLE_MODEL_STATUSES = {429, 503}
 RETRYABLE_ERROR_CODES = {"ThrottlingException", "ServiceUnavailable"}
+# SageMaker itself failed or could not be reached, as opposed to the model.
+RETRYABLE_SERVICE_STATUSES = {429, 500, 502, 503, 504}
+
+# SageMaker waits 60 seconds for the model, so its answer arrives within the read
+# timeout. The client retries by itself, so botocore makes one attempt.
+RUNTIME_CLIENT_CONFIG = Config(
+    connect_timeout=10, read_timeout=70, retries={"total_max_attempts": 1}
+)
 
 
 class EmbeddingEndpointError(Exception):
@@ -56,7 +65,7 @@ def endpoint_runtime_client(region: str = "eu-west-2") -> Any:
     """Build a SageMaker runtime client that calls the endpoint as the invoke role."""
     role_arn = get_ssm_parameter(INVOKE_ROLE_ARN_PARAMETER)
     return assumed_role_session(role_arn).client(
-        "sagemaker-runtime", region_name=region
+        "sagemaker-runtime", region_name=region, config=RUNTIME_CLIENT_CONFIG
     )
 
 
@@ -64,7 +73,8 @@ def _is_retryable(error: ClientError) -> bool:
     code = error.response.get("Error", {}).get("Code")
     if code == "ModelError":
         return error.response.get("OriginalStatusCode") in RETRYABLE_MODEL_STATUSES
-    return code in RETRYABLE_ERROR_CODES
+    status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return code in RETRYABLE_ERROR_CODES or status in RETRYABLE_SERVICE_STATUSES
 
 
 class ImageEmbeddingClient:
@@ -143,6 +153,9 @@ class ImageEmbeddingClient:
             if _is_retryable(e):
                 raise EndpointBusyError(str(e)) from e
             raise EmbeddingEndpointError(str(e)) from e
+        except (ConnectionError, HTTPClientError) as e:
+            # The endpoint could not be reached, or did not answer in time
+            raise EndpointBusyError(str(e)) from e
 
         parsed: dict = json.loads(response["Body"].read())
         return parsed

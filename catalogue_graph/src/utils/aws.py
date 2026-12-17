@@ -40,10 +40,10 @@ def get_ssm_parameter(parameter_name: str) -> str:
     return parameter_value
 
 
-class AssumeRoleProvider(CredentialProvider):
+class RoleCredentialProvider(CredentialProvider):
     """Provides credentials for the given role, which botocore renews before they expire."""
 
-    METHOD = "assume-role"
+    METHOD = "role-credentials"
 
     def __init__(self, role_arn: str):
         super().__init__()
@@ -64,7 +64,7 @@ def assumed_role_session(role_arn: str) -> boto3.Session:
     """Returns a session whose clients call AWS as the given role."""
     session = get_session()
     session.get_component("credential_provider").insert_before(
-        "env", AssumeRoleProvider(role_arn)
+        "env", RoleCredentialProvider(role_arn)
     )
     return boto3.Session(botocore_session=session)
 

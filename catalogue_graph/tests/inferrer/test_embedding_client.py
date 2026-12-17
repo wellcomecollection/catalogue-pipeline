@@ -4,9 +4,15 @@ import math
 from io import BytesIO
 from typing import Any
 
+import boto3.session
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import (
+    ClientError,
+    EndpointConnectionError,
+    ReadTimeoutError,
+)
 
+from inferrer import embedding_client
 from inferrer.embedding_client import (
     INVALID_VECTOR,
     MAX_IMAGES_PER_REQUEST,
@@ -15,6 +21,7 @@ from inferrer.embedding_client import (
     EndpointBusyError,
     ImageEmbeddingClient,
     ModelVersionMismatchError,
+    endpoint_runtime_client,
 )
 
 ENDPOINT_NAME = "siglip2-test"
@@ -62,8 +69,12 @@ def _model_error(status: int) -> ClientError:
     return ClientError(response, "InvokeEndpoint")
 
 
-def _service_error(code: str) -> ClientError:
-    return ClientError({"Error": {"Code": code, "Message": code}}, "InvokeEndpoint")
+def _service_error(code: str, status: int = 400) -> ClientError:
+    response: Any = {
+        "Error": {"Code": code, "Message": code},
+        "ResponseMetadata": {"HTTPStatusCode": status},
+    }
+    return ClientError(response, "InvokeEndpoint")
 
 
 def _client(
@@ -207,10 +218,15 @@ def test_embed_fails_when_the_results_do_not_match_the_request(
         _model_error(503),
         _service_error("ThrottlingException"),
         _service_error("ServiceUnavailable"),
+        _service_error("InternalFailure", status=500),
+        _service_error("ModelNotReadyError", status=429),
+        _service_error("502", status=502),
+        EndpointConnectionError(endpoint_url="https://runtime.test"),
+        ReadTimeoutError(endpoint_url="https://runtime.test"),
     ],
 )
 def test_embed_retries_while_the_endpoint_is_busy(
-    error: ClientError, no_sleep: None
+    error: Exception, no_sleep: None
 ) -> None:
     runtime_client = StubRuntimeClient(error, error, _response(_ok("imgA")))
 
@@ -236,7 +252,7 @@ def test_embed_gives_up_when_the_endpoint_stays_busy(no_sleep: None) -> None:
         _model_error(413),
         _model_error(500),
         _service_error("ValidationError"),
-        _service_error("AccessDeniedException"),
+        _service_error("AccessDeniedException", status=403),
     ],
 )
 def test_embed_does_not_retry_a_request_that_cannot_succeed(
@@ -249,3 +265,41 @@ def test_embed_does_not_retry_a_request_that_cannot_succeed(
 
     assert not isinstance(raised.value, EndpointBusyError)
     assert len(runtime_client.calls) == 1
+
+
+def test_the_runtime_client_calls_the_endpoint_as_the_invoke_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    role_arns = []
+
+    def session(role_arn: str) -> boto3.session.Session:
+        role_arns.append(role_arn)
+        return boto3.session.Session(
+            aws_access_key_id="key", aws_secret_access_key="secret"
+        )
+
+    parameters = {"/catalogue_pipeline/image_embedder/invoke_role_arn": "role-arn"}
+    monkeypatch.setattr(embedding_client, "get_ssm_parameter", parameters.__getitem__)
+    monkeypatch.setattr(embedding_client, "assumed_role_session", session)
+
+    client = endpoint_runtime_client()
+
+    assert role_arns == ["role-arn"]
+    assert client.meta.service_model.service_name == "sagemaker-runtime"
+    assert client.meta.region_name == "eu-west-2"
+
+
+def test_the_runtime_client_waits_for_sagemaker_and_leaves_retries_to_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = boto3.session.Session(
+        aws_access_key_id="key", aws_secret_access_key="secret"
+    )
+    monkeypatch.setattr(embedding_client, "get_ssm_parameter", lambda name: name)
+    monkeypatch.setattr(embedding_client, "assumed_role_session", lambda arn: session)
+
+    config = endpoint_runtime_client().meta.config
+
+    # SageMaker gives the model 60 seconds
+    assert config.read_timeout > 60
+    assert config.retries["total_max_attempts"] == 1
