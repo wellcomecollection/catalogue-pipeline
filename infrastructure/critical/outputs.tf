@@ -64,3 +64,11 @@ output "es_cluster_2026_10_20" {
 output "es_serverless_vpce_security_group_id" {
   value = aws_security_group.es_serverless_vpce.id
 }
+
+output "sagemaker_runtime_vpce_security_group_id" {
+  value = aws_security_group.sagemaker_runtime_vpce.id
+}
+
+output "sagemaker_runtime_vpce_id" {
+  value = aws_vpc_endpoint.sagemaker_runtime_eu_west_2.id
+}
