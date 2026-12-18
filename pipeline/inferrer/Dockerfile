@@ -55,6 +55,9 @@ FROM  public.ecr.aws/docker/library/python:${pythonversion}-slim  AS base
 # curl is used by the Container HEALTHCHECK on AWS; upgrade picks up Debian security fixes the base image lacks.
 RUN apt-get update && apt-get -y upgrade && apt-get -y install curl
 
+# The apps run from /venv, so the base image's own setuptools (and the jaraco.context it vendors) is unused.
+RUN pip uninstall --yes setuptools
+
 ENV PYTHONPATH=/app
 ENV PATH="/venv/bin:$PATH"
 COPY common/gunicorn.conf.py /
