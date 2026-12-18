@@ -156,6 +156,8 @@ variable "image_inference" {
     use_cache               = optional(bool, false)
     model_identity          = optional(string, "vgg16")
     palette_encoder_version = optional(string, "palette-v1")
+    embedding_endpoint_name = optional(string)
+    feature_vector_size     = optional(number, 4096)
   })
   default     = {}
   description = <<-EOT
@@ -164,6 +166,10 @@ variable "image_inference" {
       itself, and the task has no sidecar for it.
     - `model_identity`, `palette_encoder_version`: the feature model and the palette encoder the
       date uses.
+    - `embedding_endpoint_name`: the inference manager takes feature vectors from this embedding
+      endpoint, and the task has no feature sidecar. `model_identity` must then be the model
+      version the endpoint reports.
+    - `feature_vector_size`: the number of dimensions in a feature vector of that model.
     - `use_cache`: find work splits the images by the inference cache, reading the rows of those
       versions. A copy step writes the cached images from those rows. The inference manager infers
       the rest and stages its new rows for the cache in S3, and a commit step appends them to the

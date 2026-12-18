@@ -133,6 +133,8 @@ module "image_inferrer" {
           SecurityGroups = concat(
             local.network_config.ecs_privatelink_security_group_ids,
             [aws_security_group.egress.id],
+            # The embedding endpoint is called through an interface endpoint
+            local.uses_embedding_endpoint ? [local.infra_critical["sagemaker_runtime_vpce_security_group_id"]] : [],
           )
         }
       }

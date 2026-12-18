@@ -82,6 +82,46 @@ def test_sidecars_leave_out_the_inferrers_run_in_process(
     assert config.sidecars == sidecars
 
 
+def test_sidecars_leave_out_the_feature_inferrer_with_an_embedding_endpoint() -> None:
+    config = ImageInferenceConfig(embedding_endpoint_name="siglip2-test")
+
+    assert config.sidecars == [PALETTE_INFERRER, ASPECT_RATIO_INFERRER]
+
+
+def test_no_sidecar_is_called_with_an_endpoint_and_the_rest_in_process() -> None:
+    config = ImageInferenceConfig(
+        embedding_endpoint_name="siglip2-test",
+        aspect_ratio_in_process=True,
+        palette_in_process=True,
+    )
+
+    assert config.sidecars == []
+
+
+def test_from_env_defaults_to_the_feature_sidecar_and_its_vector_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("IMAGE_EMBEDDING_ENDPOINT_NAME", raising=False)
+    monkeypatch.delenv("IMAGE_FEATURE_VECTOR_SIZE", raising=False)
+
+    config = ImageInferenceConfig.from_env()
+
+    assert config.embedding_endpoint_name is None
+    assert config.feature_vector_size == 4096
+
+
+def test_from_env_reads_the_embedding_endpoint_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("IMAGE_EMBEDDING_ENDPOINT_NAME", "siglip2-test")
+    monkeypatch.setenv("IMAGE_FEATURE_VECTOR_SIZE", "768")
+
+    config = ImageInferenceConfig.from_env()
+
+    assert config.embedding_endpoint_name == "siglip2-test"
+    assert config.feature_vector_size == 768
+
+
 def test_from_env_reads_the_versions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("IMAGE_MODEL_IDENTITY", "siglip2")
     monkeypatch.setenv("IMAGE_PALETTE_ENCODER_VERSION", "palette-v2")

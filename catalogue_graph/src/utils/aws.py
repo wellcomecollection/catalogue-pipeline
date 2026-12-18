@@ -10,6 +10,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import smart_open
 import structlog
+from botocore.credentials import (
+    AssumeRoleCredentialFetcher,
+    CredentialProvider,
+    DeferredRefreshableCredentials,
+)
+from botocore.session import get_session
 from pydantic import BaseModel
 
 logger = structlog.get_logger(__name__)
@@ -32,6 +38,35 @@ def get_ssm_parameter(parameter_name: str) -> str:
 
     parameter_value: str = response["Parameter"]["Value"]
     return parameter_value
+
+
+class RoleCredentialProvider(CredentialProvider):
+    """Provides credentials for the given role, which botocore renews before they expire."""
+
+    METHOD = "role-credentials"
+
+    def __init__(self, role_arn: str):
+        super().__init__()
+        self.role_arn = role_arn
+
+    def load(self) -> DeferredRefreshableCredentials:
+        source = get_session()
+        fetcher = AssumeRoleCredentialFetcher(
+            # The stubs type this as taking no arguments, but botocore passes the service name.
+            client_creator=source.create_client,  # type: ignore[arg-type]
+            source_credentials=source.get_credentials(),
+            role_arn=self.role_arn,
+        )
+        return DeferredRefreshableCredentials(fetcher.fetch_credentials, self.METHOD)
+
+
+def assumed_role_session(role_arn: str) -> boto3.Session:
+    """Returns a session whose clients call AWS as the given role."""
+    session = get_session()
+    session.get_component("credential_provider").insert_before(
+        "env", RoleCredentialProvider(role_arn)
+    )
+    return boto3.Session(botocore_session=session)
 
 
 def publish_batch_to_sns(

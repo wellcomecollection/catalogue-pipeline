@@ -13,7 +13,6 @@ from pyiceberg.io.pyarrow import schema_to_pyarrow
 from pyiceberg.table import Table as IcebergTable
 
 import config
-from inferrer.adapters import FEATURE_VECTOR_SIZE
 from inferrer.cache.staging import (
     staging_key_prefix,
     staging_s3_prefix,
@@ -31,6 +30,8 @@ from models.events import BasePipelineEvent
 from tests.mocks import MockS3Client, MockSmartOpen
 
 VGG16 = "vgg16"
+# The size of a VGG16 vector, which is the default the manager expects.
+FEATURE_VECTOR_SIZE = 4096
 PALETTE_V1 = "palette-v1"
 CACHE_TABLE_NAMES = ("image_features", "image_properties")
 WRITTEN = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)

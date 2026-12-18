@@ -63,14 +63,25 @@ locals {
     var.image_inference.palette_in_process ? local.palette_inferrer_memory : 0,
   ])
 
+  uses_embedding_endpoint = var.image_inference.embedding_endpoint_name != null
+  # The task has no sidecar for an inferrer the manager runs itself, or for features
+  # that come from the embedding endpoint.
+  absent_sidecars = concat(
+    local.in_process_sidecars,
+    local.uses_embedding_endpoint ? ["feature_inferrer"] : [],
+  )
+
   # Read by both the find work Lambda and the inference manager.
-  image_inference_env_vars = {
+  image_inference_env_vars = merge({
     IMAGE_ASPECT_RATIO_IN_PROCESS = tostring(var.image_inference.aspect_ratio_in_process)
     IMAGE_PALETTE_IN_PROCESS      = tostring(var.image_inference.palette_in_process)
     IMAGE_USE_CACHE               = tostring(var.image_inference.use_cache)
     IMAGE_MODEL_IDENTITY          = var.image_inference.model_identity
     IMAGE_PALETTE_ENCODER_VERSION = var.image_inference.palette_encoder_version
-  }
+    IMAGE_FEATURE_VECTOR_SIZE     = tostring(var.image_inference.feature_vector_size)
+    }, local.uses_embedding_endpoint ? {
+    IMAGE_EMBEDDING_ENDPOINT_NAME = var.image_inference.embedding_endpoint_name
+  } : {})
 }
 
 module "inference_manager_ecs_task" {
@@ -157,7 +168,7 @@ module "inference_manager_ecs_task" {
         timeout     = 5
       }
     }
-  } : name => app if !contains(local.in_process_sidecars, name) }
+  } : name => app if !contains(local.absent_sidecars, name) }
 }
 
 # Allow the task to report success/failure back to the state machine.
@@ -192,6 +203,36 @@ data "aws_iam_policy_document" "inference_manager_pipeline_storage_secret_read" 
 resource "aws_iam_role_policy" "inference_manager_secret_read" {
   role   = module.inference_manager_ecs_task.task_role_name
   policy = data.aws_iam_policy_document.inference_manager_pipeline_storage_secret_read.json
+}
+
+# The ARN of the role in the Machine Learning account that may call the image embedding
+# endpoints. The parameter is created by hand, to keep that account's id out of this repo.
+data "aws_ssm_parameter" "image_embedder_invoke_role_arn" {
+  count = local.uses_embedding_endpoint ? 1 : 0
+  name  = "/catalogue_pipeline/image_embedder/invoke_role_arn"
+}
+
+# The task reads the ARN and calls the endpoint as that role.
+data "aws_iam_policy_document" "inference_manager_image_embedder_invoke" {
+  count = local.uses_embedding_endpoint ? 1 : 0
+
+  statement {
+    effect    = "Allow"
+    actions   = ["ssm:GetParameter"]
+    resources = [data.aws_ssm_parameter.image_embedder_invoke_role_arn[0].arn]
+  }
+
+  statement {
+    effect    = "Allow"
+    actions   = ["sts:AssumeRole"]
+    resources = [data.aws_ssm_parameter.image_embedder_invoke_role_arn[0].value]
+  }
+}
+
+resource "aws_iam_role_policy" "inference_manager_image_embedder_invoke" {
+  count  = local.uses_embedding_endpoint ? 1 : 0
+  role   = module.inference_manager_ecs_task.task_role_name
+  policy = data.aws_iam_policy_document.inference_manager_image_embedder_invoke[0].json
 }
 
 # Each task reads its partition (image ids written by find_work) from S3.

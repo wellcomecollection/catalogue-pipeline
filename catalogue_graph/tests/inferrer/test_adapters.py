@@ -10,7 +10,6 @@ from inferrer import adapters
 from inferrer.adapters import (
     ASPECT_RATIO_INFERRER,
     FEATURE_INFERRER,
-    FEATURE_VECTOR_SIZE,
     InferrerError,
     call_inferrer,
     decode_base64_floats,
@@ -18,7 +17,7 @@ from inferrer.adapters import (
     parse_features,
     parse_palette,
 )
-from tests.inferrer.factories import encode_floats
+from tests.inferrer.factories import FEATURE_VECTOR_SIZE, encode_floats
 from tests.mocks import MockRequest, MockResponse
 
 
