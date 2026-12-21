@@ -18,6 +18,7 @@ from typing import Any, cast
 
 import structlog
 
+from adapters.steps.axiell_folio_sync.activity_log_store import ActivityLogWriter
 from adapters.steps.axiell_folio_sync.axiell_adapter_read import TombstonedGuid
 from adapters.steps.axiell_folio_sync.failures import (
     EMPTY_CONTENT,
@@ -42,7 +43,10 @@ from adapters.steps.axiell_folio_sync.models import (
     SyncErrorEntry,
     SyncSuccessEntry,
 )
-from adapters.steps.axiell_folio_sync.report import AxiellFolioSyncReport
+from adapters.steps.axiell_folio_sync.report import (
+    AxiellFolioSyncReport,
+    activity_lines,
+)
 from adapters.steps.axiell_folio_sync.results import (
     GuidCascadeResult,
     UpsertError,
@@ -143,20 +147,22 @@ def _run_reconcile_deletions(
     folio: FolioInventoryOps,
     counts: dict[str, int],
     errors_list: list[SyncErrorEntry],
+    entries: list[SyncDeletionEntry],
     *,
     dry_run: bool,
     hard_delete: bool,
     content_by_record_id: dict[str, str | None] | None = None,
-) -> tuple[list[SyncDeletionEntry], int]:
+    after_each: Callable[[], None] = lambda: None,
+) -> int:
     """Action each target GUID's FOLIO records (item → holdings → instance).
 
     ``hard_delete`` selects irreversible DELETE; otherwise the records are
     soft-suppressed (the reversible default). A per-GUID FOLIO failure is recorded
     as an error entry and does not abort the run: the upsert pass has already
     committed, and the reconciler mapping/ES delete are upstream and independent.
-    Returns the manifest entries for every GUID that actioned at least one entity
-    (including partial cascades that then errored), and the count of GUIDs that
-    errored.
+    Adds a manifest entry to ``entries`` for every GUID that actioned at least
+    one entity (including partial cascades that then errored), and returns the
+    count of GUIDs that errored. ``after_each`` is called once each GUID is done.
 
     ``content_by_record_id`` holds the content of the rows the run read. A
     superseded GUID's record is normally among them, under its new GUID, so a
@@ -164,7 +170,6 @@ def _run_reconcile_deletions(
     """
     action_by_guid = delete_by_guid if hard_delete else suppress_by_guid
     stage = "delete" if hard_delete else "suppress"
-    entries: list[SyncDeletionEntry] = []
     error_count = 0
 
     for target, reason in targets:
@@ -185,8 +190,9 @@ def _run_reconcile_deletions(
             errors_list=errors_list,
         ):
             error_count += 1
+        after_each()
 
-    return entries, error_count
+    return error_count
 
 
 def _actioned(result: GuidCascadeResult) -> bool:
@@ -284,6 +290,45 @@ def _record_cascade(
     return bool(result.errors)
 
 
+class _ActivityFeed:
+    """Passes the report entries each record adds to the activity log writer.
+
+    The writer sees exactly the entries the run report gets, and builds its
+    lines with the same ``activity_lines``, so the table and the report agree.
+    """
+
+    def __init__(
+        self,
+        writer: ActivityLogWriter | None,
+        entry_lists: list[list[Any]],
+        *,
+        folio_target: FolioTarget,
+        account: str | None,
+        dry_run: bool,
+    ) -> None:
+        self._writer = writer
+        self._entry_lists = entry_lists
+        self._seen = [len(entries) for entries in entry_lists]
+        self._folio_target = folio_target
+        self._account = account
+        self._dry_run = dry_run
+
+    def record_done(self) -> None:
+        if self._writer is None:
+            return
+        lines = []
+        for index, entries in enumerate(self._entry_lists):
+            for entry in entries[self._seen[index] :]:
+                lines += activity_lines(
+                    entry,
+                    folio_target=self._folio_target,
+                    account=self._account,
+                    dry_run=self._dry_run,
+                )
+            self._seen[index] = len(entries)
+        self._writer.add(lines)
+
+
 # ── core ──────────────────────────────────────────────────────────────────────
 
 
@@ -301,6 +346,7 @@ def run_sync(
     tombstones: list[TombstonedGuid] | None = None,
     hard_delete: bool = False,
     failure_notifier: Callable[[AxiellFolioSyncReport], None] | None = None,
+    activity_log: ActivityLogWriter | None = None,
 ) -> AxiellFolioSyncResponse:
     """Select, map, and upsert pre-read adapter rows to FOLIO.
 
@@ -329,6 +375,11 @@ def run_sync(
 
     ``failure_notifier`` is given the finished report, to summarise any failed
     records (see ``failure_notifier.FailureNotifier``). It must not raise.
+
+    ``activity_log`` is given each record's writes as the record finishes, and
+    appends them to the activity log table in batches during the run. It is
+    closed before the report is built, so the report counts any lines it failed
+    to append. It never raises. Dry runs are given none.
     """
     logger.info(
         "axiell_folio_sync start",
@@ -340,6 +391,7 @@ def run_sync(
     successful: list[SyncSuccessEntry] = []
     errors_list: list[SyncErrorEntry] = []
     unflagged_entries: list[SyncDeletionEntry] = []
+    deletion_entries: list[SyncDeletionEntry] = []
     total_successful = 0
     total_errors = 0
     missing_field_hides = 0
@@ -388,7 +440,19 @@ def run_sync(
         "stray_location_notes": 0,
     }
 
+    activity = _ActivityFeed(
+        activity_log,
+        [successful, errors_list, unflagged_entries, deletion_entries],
+        folio_target=folio_target,
+        account=folio_account,
+        dry_run=dry_run,
+    )
+
     for row in rows:
+        # Hands the previous record's writes to the activity log. Done here
+        # rather than at each of the loop's exits; the last record is handed
+        # over after the loop.
+        activity.record_done()
         source_id = cast(str, row["id"])
         changeset_id = cast(str, row["changeset"])
         counts["total"] += 1
@@ -614,14 +678,17 @@ def run_sync(
         )
 
     # ── Pass 2: deletes (superseded GUIDs, then tombstoned GUIDs) ──────────────
-    deletion_entries, deletion_errors = _run_reconcile_deletions(
+    activity.record_done()
+    deletion_errors = _run_reconcile_deletions(
         _deletion_targets(deletions or [], tombstones or []),
         folio,
         counts,
         errors_list,
+        deletion_entries,
         dry_run=dry_run,
         hard_delete=hard_delete,
         content_by_record_id={cast(str, row["id"]): row.get("content") for row in rows},
+        after_each=activity.record_done,
     )
     # Fold both passes into the totals symmetrically: previously only deletion
     # *errors* counted, so total_records (= successful + errors) silently dropped
@@ -630,6 +697,10 @@ def run_sync(
     deletion_successes = counts["deletions"] - deletion_errors
     total_successful += deletion_successes
     total_errors += deletion_errors
+
+    if activity_log is not None:
+        activity_log.close()
+        counts["activity_log_append_failed"] = activity_log.failed_lines
 
     report = AxiellFolioSyncReport(
         job_id=event.job_id,

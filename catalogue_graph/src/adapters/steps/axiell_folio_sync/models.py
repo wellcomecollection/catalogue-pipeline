@@ -145,6 +145,9 @@ class AxiellFolioSyncEvent(BaseModel):
     folio_target: FolioTarget | None = None
     # Dev/smoke-test only: cap records processed when no changeset_ids are given.
     sample_limit: int | None = None
+    # The Step Functions execution running the sync, which with the Lambda
+    # request id names the attempt in the activity log. Null for local runs.
+    execution_name: str | None = None
 
 
 class AxiellFolioSyncResponse(BaseModel):

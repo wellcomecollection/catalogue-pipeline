@@ -39,6 +39,12 @@ variable "manifest_bucket_name" {
   type        = string
 }
 
+variable "activity_log_table_bucket_name" {
+  description = "S3 table bucket for the FOLIO activity log table. Its name is also the default in scripts/axiell_folio_activity_log.py"
+  type        = string
+  default     = "wellcomecollection-axiell-folio-sync-activity-log"
+}
+
 variable "manifest_retention_days" {
   description = "Days to retain manifests in S3 before expiration"
   type        = number

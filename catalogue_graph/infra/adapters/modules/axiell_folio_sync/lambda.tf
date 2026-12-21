@@ -36,6 +36,8 @@ module "sync_lambda" {
         OKAPI_SECRET_PARAM      = aws_ssm_parameter.okapi_credentials.name
         OKAPI_TEST_SECRET_PARAM = aws_ssm_parameter.okapi_credentials_test.name
         MANIFEST_S3_BUCKET      = aws_s3_bucket.axiell_folio_sync_manifests.bucket
+        # Where runs that are not dry append their FOLIO writes as they go.
+        ACTIVITY_LOG_TABLE_BUCKET = aws_s3tables_table_bucket.activity_log.name
         # The adapter table is read via AXIELL_CONFIG/AdapterStore, so no
         # Iceberg-specific env vars are needed here.
         DRY_RUN = tostring(local.dry_run_default)
