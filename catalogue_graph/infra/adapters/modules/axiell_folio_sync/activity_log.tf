@@ -64,7 +64,8 @@ resource "aws_cloudwatch_metric_alarm" "activity_log_append_failed" {
   namespace   = "catalogue_adapters"
   metric_name = "activity_log_append_failed"
   dimensions = {
-    adapter_type = "axiell_folio_sync"
+    adapter_type  = "axiell_folio_sync"
+    pipeline_step = "axiell_folio_sync"
   }
   statistic           = "Sum"
   period              = 300
