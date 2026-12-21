@@ -16,18 +16,23 @@ from __future__ import annotations
 import typing
 from argparse import ArgumentParser
 from collections.abc import Mapping
-from functools import partial
+from concurrent.futures import ThreadPoolExecutor
 
 import structlog
 
 from core.sinks import ElasticsearchSink
+from core.source import BaseSource
 from inferrer.cache.inference_cache import InferenceCache
 from inferrer.config import ImageInferenceConfig
 from inferrer.image_downloader import get_thumbnail_url
 from inferrer.models import CachedInference, CopyFromCacheEvent, InitialImage
 from inferrer.reporting import CopyFromCacheReport
 from inferrer.source import ImagesInitialDocumentSource
-from inferrer.transformer import ImageInferenceTransformer, SkipImage, build_augmented
+from inferrer.transformer import (
+    ImageAugmentationTransformer,
+    SkipImage,
+    build_augmented,
+)
 from ingestor.models.augmented.image import AugmentedImage
 from utils.argparse import add_pipeline_event_args, validate_es_mode_for_writes
 from utils.aws import pydantic_from_s3_json
@@ -73,6 +78,22 @@ def augment_from_cache(
     )
 
 
+class CacheCopyTransformer(ImageAugmentationTransformer):
+    """Augments each image with its cached inferred data."""
+
+    def __init__(
+        self,
+        source: BaseSource,
+        pool: ThreadPoolExecutor,
+        cached: Mapping[str, CachedInference],
+    ):
+        super().__init__(source, pool)
+        self.cached = cached
+
+    def augment(self, image: InitialImage) -> AugmentedImage:
+        return augment_from_cache(image, self.cached)
+
+
 def handler(
     event: CopyFromCacheEvent,
     execution_context: ExecutionContext | None = None,
@@ -106,9 +127,10 @@ def handler(
     source = ImagesInitialDocumentSource(event, es_client)
     sink = ElasticsearchSink(es_client, get_images_augmented_index_name(event))
 
-    augment = partial(augment_from_cache, cached=cached)
-    transformer = ImageInferenceTransformer(source, augment)
-    result = transformer.stream_to(sink)
+    # A copy only reads its cached rows, so the images are copied one at a time.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        transformer = CacheCopyTransformer(source, pool, cached)
+        result = transformer.stream_to(sink)
 
     missing_ids = sorted(set(event.ids) - transformer.processed_ids)
     if missing_ids:

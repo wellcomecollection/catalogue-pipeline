@@ -19,6 +19,8 @@ ENVIRONMENT_VARIABLES = {
     "use_cache": "IMAGE_USE_CACHE",
     "model_identity": "IMAGE_MODEL_IDENTITY",
     "palette_encoder_version": "IMAGE_PALETTE_ENCODER_VERSION",
+    "embedding_endpoint_name": "IMAGE_EMBEDDING_ENDPOINT_NAME",
+    "feature_vector_size": "IMAGE_FEATURE_VECTOR_SIZE",
 }
 
 
@@ -34,10 +36,18 @@ class ImageInferenceConfig(BaseModel):
     model_identity: str = "vgg16"
     palette_encoder_version: str = "palette-v1"
 
+    # With an endpoint name, feature vectors come from that embedding endpoint, which
+    # must report model_identity as its model version. Without one, from the sidecar.
+    embedding_endpoint_name: str | None = None
+    # The default is the size of a VGG16 vector.
+    feature_vector_size: int = 4096
+
     @property
     def sidecars(self) -> list[Inferrer]:
         """The inferrers to call over HTTP: those the manager does not run itself."""
-        sidecars = [FEATURE_INFERRER]
+        sidecars = []
+        if not self.embedding_endpoint_name:
+            sidecars.append(FEATURE_INFERRER)
         if not self.palette_in_process:
             sidecars.append(PALETTE_INFERRER)
         if not self.aspect_ratio_in_process:
