@@ -163,13 +163,6 @@ The state machine passes `dry_run = false` for UAT runs, so they write to the te
 
 Each run writes one JSON report to `s3://wellcomecollection-axiell-folio-sync-manifests/manifests/<source>/<job_id>.json`, where the source is `axiell` or `axiell_uat` because the two adapters' runs share job ids. Reports expire after 365 days (`manifest_retention_days`). Dry runs write a report too, so a dry run can be checked before writes are switched on. The report holds the counts, every synced record with the FOLIO id and action for each of its three records, every deletion with its `reason` (`superseded`, `tombstone`, `unflagged` or `unmapped`), every error with the stage it failed at, and the FOLIO account the run used.
 
-That is enough to produce the FOLIO activity log, one line per write, without going back to FOLIO:
-
-```bash
-AWS_PROFILE=platform-developer uv run python scripts/axiell_folio_activity_log.py \
-  s3://wellcomecollection-axiell-folio-sync-manifests/manifests/<source>/<job_id>.json --out activity.csv
-```
-
 Each error carries a `reason` that names the cause without the record's own values, such as `Missing normal location (MARC 984$b)`, so records that failed for the same cause share one (`failures.py`). It also carries the Axiell record id and object number, which is how staff find the record in Collections.
 
 When a run that wrote to FOLIO has failures, `failure_notifier.py` posts a summary to Collections Information's Slack channel through AWS Chatbot (`infra/adapters/axiell_folio_sync_notifications.tf`). It groups the failures by reason, largest group first, shows up to 10 records under each of up to 10 reasons, and links to the full list as an HTML page and a CSV written beside the report (`failure_report.py`). Dry runs post nothing. A posting error is logged and does not fail the run, because failing after the writes would make Step Functions retry the whole changeset.
@@ -177,6 +170,24 @@ When a run that wrote to FOLIO has failures, `failure_notifier.py` posts a summa
 With `FAILURE_SLACK_TOKEN_PARAM` and `FAILURE_SLACK_CHANNEL_ID` set and a bot token in SSM, the run instead uploads the CSV and the HTML page to that channel as a Slack app's bot (`clients/slack_file_uploader.py`), with the summary as their comment, so the full list opens without an AWS sign-in, and nothing is written to S3. Whenever Slack does not post, because the token is still the placeholder, the token cannot be read, or the upload fails (for example `not_in_channel` when the bot has not been invited, a revoked token or a rate limit), the run writes the two files to S3 and posts the Chatbot summary with links to them, as above.
 
 A failed record does not fail the run. A run that fails as a whole (the FOLIO login, the adapter read, a Lambda timeout) fails its Step Functions execution, which alarms in the platform channel (`cloudwatch.tf` in the module). Such a run writes no report, so start from the execution's error and the log group `/aws/stepfunctions/axiell-folio-sync-adapter-pipeline`. A timeout is not retried, because each attempt starts the changeset from the beginning; other Lambda errors are retried up to three times.
+
+## Activity log
+
+The activity log has one line per FOLIO write: the time, the FOLIO instance, the account, the action, the record type, the FOLIO id, and the Axiell record and changeset it came from. A run that is not dry appends its lines to the Iceberg table `axiell_folio_sync.activity_log` in the S3 table bucket `wellcomecollection-axiell-folio-sync-activity-log` while it runs (`activity_log_store.py`). The table is append-only, partitioned by month, and nothing in it expires.
+
+- Lines are flushed every 100 lines, after every record once the Lambda has less than 30 seconds left, and at the end of the run. A run killed at the Lambda limit keeps its writes up to the last flush, although it writes no report.
+- Each line carries the run's `job_id` and `source`, and its `attempt_id` (the Step Functions execution name and the Lambda request id), so a retried run shows as a second attempt. `seq` is the line's place in its attempt, and `row_id` is derived from the two.
+- A commit that clashes with another run's is retried on fresh metadata, up to five times. If the append still fails, the run carries on, the lines stay only in the run report, and the `activity_log_append_failed` metric raises an alarm.
+- Dry runs are not appended. Their reports still hold the writes they would have made.
+
+The run report builds the same lines (`report.activity_log()`), from the same function. To write the log as CSV for a time window, from the table:
+
+```bash
+AWS_PROFILE=platform-developer uv run python scripts/axiell_folio_activity_log.py \
+  --from 2026-12-01 --to 2027-01-01 --folio-target test --out activity.csv
+```
+
+A line appended twice is written once, and lines are in the order the writes were made. `--reports` reads run reports instead, which is how a dry run's log is produced. The table is created once, and loaded with the reports written before it, by `scripts/backfill_axiell_folio_activity_log.py`, because the Lambda has no rights to create it.
 
 ## Configuration
 
@@ -189,6 +200,7 @@ Terraform sets these environment variables on the Lambda.
 | `OKAPI_DEV_SECRET_PARAM` | The same, for the dev sandbox; set only when it is enabled |
 | `FOLIO_TARGET` | `prod`, `test` or `dev`, used when the event names none; `test` in code, `prod` in Terraform |
 | `MANIFEST_S3_BUCKET` | Bucket for run reports |
+| `ACTIVITY_LOG_TABLE_BUCKET` | S3 table bucket holding the activity log table; unset appends nothing |
 | `DRY_RUN` | Default dry-run behaviour; the event overrides it |
 | `HARD_DELETE` | Delete rather than suppress in the second pass; `false` in code, `true` in Terraform; the event overrides it |
 | `FAILURE_NOTIFICATION_TOPIC_ARN` | Chatbot SNS topic for the failed-records summary; unset posts nothing |
@@ -237,6 +249,7 @@ AWS_PROFILE=platform-developer uv run python -m adapters.steps.axiell_folio_sync
 | `results.py` | Upsert outcome models |
 | `models.py`, `report.py` | Event, response and report models; the S3 report and CloudWatch metrics |
 | `failures.py`, `failure_report.py`, `failure_notifier.py` | Failure reasons, the HTML and CSV lists, and the Slack summary |
+| `activity_log_store.py` | The activity log table, its buffered writer, and reading it back |
 
 The OKAPI HTTP client is in [`clients/folio_client`](../../../clients/folio_client/).
 

@@ -46,6 +46,9 @@ Environment variables (injected by Terraform):
   FAILURE_NOTIFICATION_SLACK_GROUP_ID
                            Slack user group the summary mentions. Unset
                            mentions no one
+  ACTIVITY_LOG_TABLE_BUCKET
+                           S3 table bucket holding the activity log table.
+                           Unset means a run appends no activity log lines
 
 For local runs, OKAPI_URL / OKAPI_TENANT / OKAPI_USERNAME / OKAPI_PASSWORD
 override the corresponding SSM fields (and skip SSM if all are set).
@@ -56,10 +59,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import uuid
 from typing import Any
 
 import structlog
 
+from adapters.steps.axiell_folio_sync.activity_log_store import (
+    ActivityLogWriter,
+    activity_log_table_builder,
+)
 from adapters.steps.axiell_folio_sync.axiell_adapter_read import read_rows
 from adapters.steps.axiell_folio_sync.failure_notifier import (
     FailureNotifier,
@@ -134,14 +142,52 @@ def resolve_dry_run(event_dry_run: bool | None, folio_target: FolioTarget) -> bo
 # ── entry points ──────────────────────────────────────────────────────────────
 
 
+def activity_log_writer(
+    event: AxiellFolioSyncEvent,
+    *,
+    source: SyncSource,
+    dry_run: bool,
+    use_rest_api_table: bool,
+    execution_context: ExecutionContext | None,
+    lambda_context: Any | None,
+) -> ActivityLogWriter | None:
+    """The writer for the run's activity log, or None when nothing is appended.
+
+    A dry run appends nothing: production runs are always dry, so its lines
+    would fill the table with writes that never happened. The run report still
+    holds them. The attempt is the execution name and the Lambda request id, so
+    a Step Functions retry of a run is told apart from the first attempt.
+    """
+    bucket = os.environ.get("ACTIVITY_LOG_TABLE_BUCKET")
+    if dry_run or not bucket:
+        return None
+    request_id = execution_context.trace_id if execution_context else str(uuid.uuid4())
+    builder = activity_log_table_builder(bucket)
+    return ActivityLogWriter(
+        # The table is created once, outside the Lambda, which has no rights to
+        # create it. A local catalog is created on first use.
+        lambda: builder.get_table(
+            use_rest_api_table, create_if_not_exists=not use_rest_api_table
+        ),
+        job_id=event.job_id,
+        source=source,
+        attempt_id=f"{event.execution_name or event.job_id}/{request_id}",
+        remaining_ms=getattr(lambda_context, "get_remaining_time_in_millis", None),
+    )
+
+
 def handler(
     event: AxiellFolioSyncEvent,
     *,
     use_rest_api_table: bool = True,
     execution_context: ExecutionContext | None = None,
+    lambda_context: Any | None = None,
 ) -> AxiellFolioSyncResponse:
     """Build the real dependencies (OKAPI client, ref cache, adapter rows) and
     hand them to :func:`run_sync`.
+
+    ``lambda_context`` gives the activity log writer the Lambda's remaining
+    time, so it can flush before the run is killed.
     """
     setup_logging(execution_context)
 
@@ -212,26 +258,42 @@ def handler(
         tombstones=len(tombstones),
     )
 
-    return run_sync(
+    activity_log = activity_log_writer(
         event,
-        rows,
-        ref_cache,
-        inventory,
+        source=source,
         dry_run=dry_run,
-        folio_target=folio_target,
-        folio_account=okapi["username"],
-        manifest_bucket=manifest_bucket,
-        deletions=deletions,
-        tombstones=tombstones,
-        hard_delete=hard_delete,
-        failure_notifier=(
-            FailureNotifier(
-                failure_topic, slack_group_id=failure_group, slack_upload=slack_upload
-            )
-            if failure_topic
-            else None
-        ),
+        use_rest_api_table=use_rest_api_table,
+        execution_context=execution_context,
+        lambda_context=lambda_context,
     )
+    try:
+        return run_sync(
+            event,
+            rows,
+            ref_cache,
+            inventory,
+            dry_run=dry_run,
+            folio_target=folio_target,
+            folio_account=okapi["username"],
+            manifest_bucket=manifest_bucket,
+            deletions=deletions,
+            tombstones=tombstones,
+            hard_delete=hard_delete,
+            activity_log=activity_log,
+            failure_notifier=(
+                FailureNotifier(
+                    failure_topic,
+                    slack_group_id=failure_group,
+                    slack_upload=slack_upload,
+                )
+                if failure_topic
+                else None
+            ),
+        )
+    finally:
+        # A run that raises still keeps the writes up to the record that failed.
+        if activity_log is not None:
+            activity_log.close()
 
 
 def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
@@ -243,6 +305,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         AxiellFolioSyncEvent.model_validate(event),
         use_rest_api_table=True,
         execution_context=execution_context,
+        lambda_context=context,
     ).model_dump(mode="json")
 
 

@@ -13,6 +13,11 @@ output "step_function_arn" {
   value       = aws_sfn_state_machine.state_machine.arn
 }
 
+output "activity_log_table_bucket_arn" {
+  description = "S3 table bucket holding the FOLIO activity log table"
+  value       = aws_s3tables_table_bucket.activity_log.arn
+}
+
 output "manifest_bucket_name" {
   description = "S3 bucket name for storing JSON sync run reports"
   value       = aws_s3_bucket.axiell_folio_sync_manifests.bucket

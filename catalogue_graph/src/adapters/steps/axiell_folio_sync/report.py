@@ -38,6 +38,55 @@ _CASCADE_ORDER: tuple[FolioRecordType, ...] = ("item", "holdings", "instance")
 type _RecordEntry = SyncSuccessEntry | SyncErrorEntry | SyncDeletionEntry
 
 
+def activity_lines(
+    entry: _RecordEntry,
+    *,
+    folio_target: FolioTarget,
+    account: str | None,
+    dry_run: bool,
+) -> list[ActivityLogEntry]:
+    """The activity log lines for one entry of the run report.
+
+    The run report and the activity log table both build their lines here, so
+    they always agree. An upsert lists its writes parent first, then any records
+    it rolled back; a suppress or delete cascade lists its writes child first.
+    An entry that wrote nothing, such as a mapping failure or a cascade's error
+    entry, gives no lines.
+    """
+    if isinstance(entry, SyncDeletionEntry):
+        source_id, order = entry.record_id, _CASCADE_ORDER
+    else:
+        source_id, order = entry.source_id, _UPSERT_ORDER
+
+    def line(
+        record_type: FolioRecordType, action: str, folio_id: str
+    ) -> ActivityLogEntry:
+        return ActivityLogEntry(
+            timestamp=entry.timestamp,
+            folio_target=folio_target,
+            account=account,
+            source_id=source_id,
+            record_type=record_type,
+            action=action,
+            folio_id=folio_id,
+            changeset_id=entry.changeset_id,
+            dry_run=dry_run,
+        )
+
+    lines = []
+    for record_type in order:
+        action = getattr(entry, f"{record_type}_action")
+        folio_id = getattr(entry, f"{record_type}_id")
+        if action in WRITE_ACTIONS and folio_id is not None:
+            lines.append(line(record_type, action, folio_id))
+    if isinstance(entry, SyncErrorEntry):
+        lines += [
+            line(record.record_type, "delete", record.id)
+            for record in entry.rolled_back
+        ]
+    return lines
+
+
 class AxiellFolioSyncReport(PipelineReport):
     label: ClassVar[str] = PIPELINE_STEP
     job_id: str
@@ -124,6 +173,12 @@ class AxiellFolioSyncReport(PipelineReport):
                 value=self.counts.get("stray_location_notes", 0),
             ),
             PipelineMetric(name="records_processed", value=self.counts.get("total", 0)),
+            # Activity log lines the run wrote to FOLIO but could not append to
+            # the activity log table. The run report still holds them.
+            PipelineMetric(
+                name="activity_log_append_failed",
+                value=self.counts.get("activity_log_append_failed", 0),
+            ),
         ]
 
     def activity_log(self) -> list[ActivityLogEntry]:
@@ -134,56 +189,17 @@ class AxiellFolioSyncReport(PipelineReport):
         deletes), then suppressions and deletions. Sort on the timestamp for the
         run's order. Lookups that changed nothing are left out.
         """
-        log: list[ActivityLogEntry] = []
-        for entry in self.successful:
-            log += self._entity_lines(entry, entry.source_id, _UPSERT_ORDER)
-        for error in self.errors:
-            log += self._entity_lines(error, error.source_id, _UPSERT_ORDER)
-            log += [
-                self._line(
-                    error, error.source_id, record.record_type, "delete", record.id
-                )
-                for record in error.rolled_back
-            ]
-        for deletion in self.deletions:
-            log += self._entity_lines(deletion, deletion.record_id, _CASCADE_ORDER)
-        return log
-
-    def _entity_lines(
-        self,
-        entry: _RecordEntry,
-        source_id: str,
-        order: tuple[FolioRecordType, ...],
-    ) -> list[ActivityLogEntry]:
-        lines = []
-        for record_type in order:
-            action = getattr(entry, f"{record_type}_action")
-            folio_id = getattr(entry, f"{record_type}_id")
-            if action in WRITE_ACTIONS and folio_id is not None:
-                lines.append(
-                    self._line(entry, source_id, record_type, action, folio_id)
-                )
-        return lines
-
-    def _line(
-        self,
-        entry: _RecordEntry,
-        source_id: str,
-        record_type: FolioRecordType,
-        action: str,
-        folio_id: str,
-    ) -> ActivityLogEntry:
-        return ActivityLogEntry(
-            timestamp=entry.timestamp,
-            folio_target=self.folio_target,
-            account=self.folio_account,
-            source_id=source_id,
-            record_type=record_type,
-            action=action,
-            folio_id=folio_id,
-            changeset_id=entry.changeset_id,
-            dry_run=self.dry_run,
-        )
+        entries: list[_RecordEntry] = [*self.successful, *self.errors, *self.deletions]
+        return [
+            line
+            for entry in entries
+            for line in activity_lines(
+                entry,
+                folio_target=self.folio_target,
+                account=self.folio_account,
+                dry_run=self.dry_run,
+            )
+        ]
 
     @property
     def s3_uri(self) -> str:

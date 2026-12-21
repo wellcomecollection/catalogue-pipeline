@@ -32,6 +32,9 @@ locals {
             # (transformer_type "axiell_uat") falls back to "test", and the
             # Lambda holds it there whatever this says.
             folio_target = "{% $exists($states.input.detail.folio_target) ? $states.input.detail.folio_target : ($states.input.detail.transformer_type = 'axiell_uat' ? 'test' : '${local.folio_default_target}') %}"
+            # With the Lambda request id, names the attempt in the activity log,
+            # so a retry is told apart from the first attempt.
+            execution_name = "{% $states.context.Execution.Name %}"
           }
         }
         Output = "{% $states.result.Payload %}"
