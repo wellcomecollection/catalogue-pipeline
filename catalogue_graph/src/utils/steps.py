@@ -44,10 +44,14 @@ ABANDONED_TASK_ERROR_CODES = {"TaskTimedOut", "TaskDoesNotExist", "InvalidToken"
 def _exit_abandoned_task(reason: str) -> None:
     # Step Functions retries a timed-out step with a new task and never stops this
     # one, and raising here would only end the heartbeat thread, so end the process.
-    logger.error("Ending ECS task: Step Functions is no longer waiting", reason=reason)
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os._exit(1)
+    try:
+        logger.error(
+            "Ending ECS task: Step Functions is no longer waiting", reason=reason
+        )
+        sys.stdout.flush()
+        sys.stderr.flush()
+    finally:
+        os._exit(1)
 
 
 class StepFunctionClient(Protocol):

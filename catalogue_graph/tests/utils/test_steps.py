@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import threading
 import time
 from argparse import ArgumentParser
+from types import SimpleNamespace
 
 import pytest
 from botocore.exceptions import ClientError
@@ -406,6 +408,27 @@ def test_task_heartbeat_ends_the_task_once_step_functions_has_timed_out(
         time.sleep(0.1)
 
     assert client.calls == 1
+    assert exit_codes == [1]
+
+
+def test_task_heartbeat_ends_the_task_even_if_flushing_output_fails(
+    exit_codes: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class BrokenStream:
+        def flush(self) -> None:
+            raise BrokenPipeError
+
+    monkeypatch.setattr(
+        steps, "sys", SimpleNamespace(stdout=BrokenStream(), stderr=BrokenStream())
+    )
+    # The real os._exit never returns; the patched one lets the error reach the thread.
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)
+    client = AbandonedTaskClient()
+
+    with task_heartbeat(client, "token-broken-pipe", interval_seconds=0.01):
+        _wait_for_calls(client, 1)
+        time.sleep(0.1)
+
     assert exit_codes == [1]
 
 
