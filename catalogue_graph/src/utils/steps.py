@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import threading
 from argparse import ArgumentParser
 from collections.abc import Callable, Iterator
@@ -10,6 +12,7 @@ from typing import Concatenate, ParamSpec, Protocol, TypeVar
 
 import boto3
 import structlog
+from botocore.exceptions import ClientError
 from pydantic import BaseModel
 
 from utils.logger import ExecutionContext, get_trace_id
@@ -29,8 +32,20 @@ HEARTBEAT_INTERVAL_SECONDS = 60
 HEARTBEAT_JOIN_TIMEOUT_SECONDS = 5
 
 # Absorb a transient blip, but let a persistent fault (a missing IAM permission, say)
-# kill the thread well inside HeartbeatSeconds so the step fails rather than stalling.
+# end the task well inside HeartbeatSeconds so the step fails rather than stalling.
 MAX_CONSECUTIVE_HEARTBEAT_FAILURES = 3
+
+# Step Functions has stopped waiting for this task, so retrying cannot help.
+ABANDONED_TASK_ERROR_CODES = {"TaskTimedOut", "TaskDoesNotExist", "InvalidToken"}
+
+
+def _exit_abandoned_task(reason: str) -> None:
+    # Step Functions retries a timed-out step with a new task and never stops this
+    # one, and raising here would only end the heartbeat thread, so end the process.
+    logger.error("Ending ECS task: Step Functions is no longer waiting", reason=reason)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(1)
 
 
 class StepFunctionClient(Protocol):
@@ -115,11 +130,22 @@ def task_heartbeat(
             try:
                 stepfunctions_client.send_task_heartbeat(taskToken=task_token)
                 failures = 0
-            except Exception:
+            except Exception as exc:
+                if stop.is_set():
+                    return
+                code = (
+                    exc.response.get("Error", {}).get("Code")
+                    if isinstance(exc, ClientError)
+                    else None
+                )
+                if code in ABANDONED_TASK_ERROR_CODES:
+                    _exit_abandoned_task(str(code))
+                    return
                 failures += 1
                 logger.warning("Failed to send task heartbeat", attempt=failures)
                 if failures >= MAX_CONSECUTIVE_HEARTBEAT_FAILURES:
-                    raise
+                    _exit_abandoned_task("heartbeat failed repeatedly")
+                    return
             if stop.wait(interval_seconds):
                 return
 
