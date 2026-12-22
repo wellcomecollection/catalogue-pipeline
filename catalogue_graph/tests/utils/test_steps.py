@@ -6,14 +6,16 @@ import sys
 import threading
 import time
 from argparse import ArgumentParser
+from types import SimpleNamespace
 
 import pytest
+from botocore.exceptions import ClientError
 from pydantic import BaseModel, ValidationError
 
 from tests.mocks import MockStepFunctionsClient
+from utils import steps
 from utils.logger import ExecutionContext, setup_structlog
 from utils.steps import (
-    MAX_CONSECUTIVE_HEARTBEAT_FAILURES,
     StepFunctionOutput,
     ecs_handler,
     task_heartbeat,
@@ -336,7 +338,7 @@ def _wait_for_calls(client: FlakyHeartbeatClient, target: int) -> None:
 
 def test_task_heartbeat_absorbs_a_transient_failure() -> None:
     client = FlakyHeartbeatClient(failures=1)
-    target = MAX_CONSECUTIVE_HEARTBEAT_FAILURES + 2
+    target = 5
 
     with task_heartbeat(client, "token-flaky", interval_seconds=0.01):
         _wait_for_calls(client, target)
@@ -344,18 +346,90 @@ def test_task_heartbeat_absorbs_a_transient_failure() -> None:
     assert client.calls >= target
 
 
-def test_task_heartbeat_gives_up_after_consecutive_failures(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.fixture
+def exit_codes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    codes: list[int] = []
+    monkeypatch.setattr(steps.os, "_exit", codes.append)
+    return codes
+
+
+def test_task_heartbeat_keeps_the_task_through_failures_inside_the_gap(
+    exit_codes: list[int],
 ) -> None:
     client = FlakyHeartbeatClient(failures=1000)
-    # The thread dies by design here; keep its traceback out of the test output.
-    monkeypatch.setattr(threading, "excepthook", lambda args: None)
 
-    with task_heartbeat(client, "token-broken", interval_seconds=0.01):
-        _wait_for_calls(client, MAX_CONSECUTIVE_HEARTBEAT_FAILURES)
+    with task_heartbeat(client, "token-outage", interval_seconds=0.01):
+        _wait_for_calls(client, 5)
+
+    assert client.calls >= 5
+    assert exit_codes == []
+
+
+def test_task_heartbeat_ends_the_task_once_the_gap_is_exceeded(
+    exit_codes: list[int],
+) -> None:
+    client = FlakyHeartbeatClient(failures=1000)
+
+    with task_heartbeat(
+        client, "token-broken", interval_seconds=0.01, max_gap_seconds=0.05
+    ):
+        for _ in range(200):
+            if exit_codes:
+                break
+            time.sleep(0.01)
+        calls_at_exit = client.calls
+        time.sleep(0.05)
+
+    assert exit_codes == [1]
+    assert client.calls == calls_at_exit
+
+
+class AbandonedTaskClient(FlakyHeartbeatClient):
+    """Fails every heartbeat as Step Functions does once the state has timed out."""
+
+    def __init__(self) -> None:
+        super().__init__(failures=0)
+
+    def send_task_heartbeat(self, taskToken: str) -> None:  # noqa: N803
+        self.calls += 1
+        raise ClientError(
+            {"Error": {"Code": "TaskTimedOut", "Message": "Task Timed Out"}},
+            "SendTaskHeartbeat",
+        )
+
+
+def test_task_heartbeat_ends_the_task_once_step_functions_has_timed_out(
+    exit_codes: list[int],
+) -> None:
+    client = AbandonedTaskClient()
+
+    with task_heartbeat(client, "token-timed-out", interval_seconds=0.01):
+        _wait_for_calls(client, 1)
         time.sleep(0.1)
 
-    assert client.calls == MAX_CONSECUTIVE_HEARTBEAT_FAILURES
+    assert client.calls == 1
+    assert exit_codes == [1]
+
+
+def test_task_heartbeat_ends_the_task_even_if_flushing_output_fails(
+    exit_codes: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class BrokenStream:
+        def flush(self) -> None:
+            raise BrokenPipeError
+
+    monkeypatch.setattr(
+        steps, "sys", SimpleNamespace(stdout=BrokenStream(), stderr=BrokenStream())
+    )
+    # The real os._exit never returns; the patched one lets the error reach the thread.
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)
+    client = AbandonedTaskClient()
+
+    with task_heartbeat(client, "token-broken-pipe", interval_seconds=0.01):
+        _wait_for_calls(client, 1)
+        time.sleep(0.1)
+
+    assert exit_codes == [1]
 
 
 def test_task_heartbeat_without_token_does_nothing() -> None:

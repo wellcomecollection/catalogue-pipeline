@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import threading
+import time
 from argparse import ArgumentParser
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -10,6 +13,7 @@ from typing import Concatenate, ParamSpec, Protocol, TypeVar
 
 import boto3
 import structlog
+from botocore.exceptions import ClientError
 from pydantic import BaseModel
 
 from utils.logger import ExecutionContext, get_trace_id
@@ -28,9 +32,26 @@ HEARTBEAT_INTERVAL_SECONDS = 60
 # Bound the wait for a heartbeat call already in flight.
 HEARTBEAT_JOIN_TIMEOUT_SECONDS = 5
 
-# Absorb a transient blip, but let a persistent fault (a missing IAM permission, say)
-# kill the thread well inside HeartbeatSeconds so the step fails rather than stalling.
-MAX_CONSECUTIVE_HEARTBEAT_FAILURES = 3
+# Longer than the largest HeartbeatSeconds (20 minutes on the EC2 capacity provider,
+# pipeline/terraform/modules/task_token_timing), so a persistent fault such as a missing
+# IAM permission only ends the task once Step Functions must have stopped waiting.
+MAX_HEARTBEAT_GAP_SECONDS = 25 * 60
+
+# Step Functions has stopped waiting for this task, so retrying cannot help.
+ABANDONED_TASK_ERROR_CODES = {"TaskTimedOut", "TaskDoesNotExist", "InvalidToken"}
+
+
+def _exit_abandoned_task(reason: str) -> None:
+    # Step Functions retries a timed-out step with a new task and never stops this
+    # one, and raising here would only end the heartbeat thread, so end the process.
+    try:
+        logger.error(
+            "Ending ECS task: Step Functions is no longer waiting", reason=reason
+        )
+        sys.stdout.flush()
+        sys.stderr.flush()
+    finally:
+        os._exit(1)
 
 
 class StepFunctionClient(Protocol):
@@ -95,6 +116,7 @@ def task_heartbeat(
     stepfunctions_client: StepFunctionClient | None,
     task_token: str | None,
     interval_seconds: float = HEARTBEAT_INTERVAL_SECONDS,
+    max_gap_seconds: float = MAX_HEARTBEAT_GAP_SECONDS,
 ) -> Iterator[None]:
     """Report liveness to Step Functions while the wrapped block runs.
 
@@ -111,15 +133,28 @@ def task_heartbeat(
         # Beat immediately: HeartbeatSeconds counts from state entry, so provisioning,
         # image pull and startup have already eaten into the budget by now.
         failures = 0
+        last_beat = time.monotonic()
         while True:
             try:
                 stepfunctions_client.send_task_heartbeat(taskToken=task_token)
                 failures = 0
-            except Exception:
+                last_beat = time.monotonic()
+            except Exception as exc:
+                if stop.is_set():
+                    return
+                code = (
+                    exc.response.get("Error", {}).get("Code")
+                    if isinstance(exc, ClientError)
+                    else None
+                )
+                if code in ABANDONED_TASK_ERROR_CODES:
+                    _exit_abandoned_task(str(code))
+                    return
                 failures += 1
                 logger.warning("Failed to send task heartbeat", attempt=failures)
-                if failures >= MAX_CONSECUTIVE_HEARTBEAT_FAILURES:
-                    raise
+                if time.monotonic() - last_beat > max_gap_seconds:
+                    _exit_abandoned_task("no heartbeat accepted within the gap limit")
+                    return
             if stop.wait(interval_seconds):
                 return
 
