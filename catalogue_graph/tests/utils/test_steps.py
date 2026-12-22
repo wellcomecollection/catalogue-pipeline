@@ -14,7 +14,6 @@ from tests.mocks import MockStepFunctionsClient
 from utils import steps
 from utils.logger import ExecutionContext, setup_structlog
 from utils.steps import (
-    MAX_CONSECUTIVE_HEARTBEAT_FAILURES,
     StepFunctionOutput,
     ecs_handler,
     task_heartbeat,
@@ -337,7 +336,7 @@ def _wait_for_calls(client: FlakyHeartbeatClient, target: int) -> None:
 
 def test_task_heartbeat_absorbs_a_transient_failure() -> None:
     client = FlakyHeartbeatClient(failures=1)
-    target = MAX_CONSECUTIVE_HEARTBEAT_FAILURES + 2
+    target = 5
 
     with task_heartbeat(client, "token-flaky", interval_seconds=0.01):
         _wait_for_calls(client, target)
@@ -352,17 +351,35 @@ def exit_codes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return codes
 
 
-def test_task_heartbeat_ends_the_task_after_consecutive_failures(
+def test_task_heartbeat_keeps_the_task_through_failures_inside_the_gap(
     exit_codes: list[int],
 ) -> None:
     client = FlakyHeartbeatClient(failures=1000)
 
-    with task_heartbeat(client, "token-broken", interval_seconds=0.01):
-        _wait_for_calls(client, MAX_CONSECUTIVE_HEARTBEAT_FAILURES)
-        time.sleep(0.1)
+    with task_heartbeat(client, "token-outage", interval_seconds=0.01):
+        _wait_for_calls(client, 5)
 
-    assert client.calls == MAX_CONSECUTIVE_HEARTBEAT_FAILURES
+    assert client.calls >= 5
+    assert exit_codes == []
+
+
+def test_task_heartbeat_ends_the_task_once_the_gap_is_exceeded(
+    exit_codes: list[int],
+) -> None:
+    client = FlakyHeartbeatClient(failures=1000)
+
+    with task_heartbeat(
+        client, "token-broken", interval_seconds=0.01, max_gap_seconds=0.05
+    ):
+        for _ in range(200):
+            if exit_codes:
+                break
+            time.sleep(0.01)
+        calls_at_exit = client.calls
+        time.sleep(0.05)
+
     assert exit_codes == [1]
+    assert client.calls == calls_at_exit
 
 
 class AbandonedTaskClient(FlakyHeartbeatClient):
